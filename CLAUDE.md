@@ -694,7 +694,16 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - `/api/tx/[hash]` とアドレスの一覧は `'success' | 'failed' | 'unknown'`（画面は Unknown と表示）。v2 は `status: null`・`result: 'awaiting_internal_transactions'`（Blockscout が、成否を持っていない採掘済みの取引に返す値）。Etherscan 形式は従来どおり `txreceipt_status: ''`
 - テスト: `tests/api/v2-lists.test.ts`、`tests/lib/transaction-utils.test.ts`
 
-### 本番反映時の注意
+### 本番 TK04 への反映（r40、2026-12-01 06:30、承認あり）
+
+- 1198b39 → 9ea812b。スクリプトは TK04 の `/home/aoi/backup/r40-deploy.sh`（退避 `explorerDB-20261201-062951-r40` = tokentransfers / tokenholders / tokens / scan_progress、前のビルド `explorer-next-r39-20261201-062951`）。起動から 25 秒で同期が先端に戻り、エラーなし
+- VRC-721 の転送 1,225 件（55 コレクション）は起動から 2 秒で新しい形式に置き換わった。件数・コレクションごとの件数・保有者（アドレスと残高）・供給量は反映前と同じ（上書きされていた転送はなかった）
+- 反映前後で 236 個の応答を比べた（`r40-snap.sh`、URL の一覧は `r40-urls.txt`）: 212 個が完全に同じ。違いは、時刻で変わる値（最新のブロック・経過日数・確認数・供給量・新しい取引 1 件）のほかは次の 3 つだけ
+  - `/api/dex/config` の `wrappedNative` がゼロアドレスから本物のアドレスに（スワップ画面で VBC の見積もりが出るようになった。`getAmountsOut` の経路の先頭がラップドコイン）
+  - v2 の NFT の移動の `log_index` が null から数値に
+  - NFT の保有者一覧で、**残高が同じ保有者どうしの並び順**（rank）が入れ替わった（OsatoNFT の 2 コレクション。転送をイベントの順に並べるようになったため。保有者・残高・持っている ID は同じ）
+
+### 本番反映時の注意（ほかの環境にこの修正を入れるとき）
 - 反映後の最初のトークンのジョブで、VRC-721 の転送（本番は 55 コレクション・1,225 件）が新しい形式（`logIndex` つき）に置き換わる（TK01 では起動から 10 秒で終わり、転送数・保有者・供給量は前後で同じだった）。コレクションごとに全履歴を 1 回読み直す（explorerDB への書き込み。承認が要る。反映前に `tokentransfers` と `tokenholders` を mongodump）。確かめ: 「`tokenId` があり `tokenType` が VRC-1155 でなく `logIndex` のない文書」が 0 件、件数が減っていない（上書きされていた転送があれば増える）
 - 同期の起動時に `📚 Block N is not stored` と出たら、その高さから埋め戻している（本番は穴がないので出ない）
 - DEX の画面は、引き出しのボタンが「Approve LP Tokens」→「Remove Liquidity」の 2 段になる。TK01 で確かめた（2026-12-01）: LP を持つアドレスの代役ウォレットで、承認は「ペアの `approve(ルーター, 引き出す量)`」、引き出しは「ルーターの `removeLiquidityVBC`」の 1 件だけを頼む。その取引をノードで試算すると（承認だけ state override で与える）、見積もりどおりの STEN と VBC が 1 件で届き、承認なしでは `INSUFFICIENT_ALLOWANCE` で何も動かない
