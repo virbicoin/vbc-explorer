@@ -78,8 +78,18 @@ interface StoredToken {
   factory?: string | null;
   factoryVerified?: boolean;
   logoUrl?: string | null;
+  metadata?: { logoUrl?: string; description?: string; website?: string };
   createdAt?: Date;
   hidden?: boolean;
+}
+
+/** What the chain names about a token (`tokens.metadata`): only the fields it has a value for. */
+function namedMetadata(info: FactoryTokenInfo): NonNullable<StoredToken['metadata']> {
+  return {
+    ...(info.logoUrl ? { logoUrl: info.logoUrl } : {}),
+    ...(info.description ? { description: info.description } : {}),
+    ...(info.website ? { website: info.website } : {}),
+  };
 }
 
 export function toPublicToken(doc: StoredToken): PublicLaunchpadToken {
@@ -100,10 +110,11 @@ export function toPublicToken(doc: StoredToken): PublicLaunchpadToken {
 
 /**
  * Persist a factory-vouched token. An existing document is marked as
- * factory-verified and follows the logo the token names (names, supply and
- * holders are maintained by the token scanner); a new document takes every
- * value from the chain, and the creator's real `balanceOf()` becomes the first
- * holder row.
+ * factory-verified and follows the logo, description and website the chain
+ * names (names, supply and holders are maintained by the token scanner), so a
+ * token ends up with the same record whether the token scan or this
+ * registration saw it first; a new document takes every value from the chain,
+ * and the creator's real `balanceOf()` becomes the first holder row.
  */
 export async function registerFactoryToken(
   info: FactoryTokenInfo,
@@ -117,9 +128,15 @@ export async function registerFactoryToken(
     if (existing.factory !== info.factory) patch.factory = info.factory;
     if (!existing.createdBy && info.creator !== ZERO_ADDRESS) patch.createdBy = info.creator;
     if (!existing.source) patch.source = 'launchpad';
-    // the logo the chain names: also for a token the scan registered first, and after its owner
-    // changed it. A stored logo is never removed for want of one on the chain
+    // the logo, description and website the chain names: also for a token the scan registered
+    // first, and after its owner changed the logo. A stored value is never removed for want of one
+    // on the chain
     if (info.logoUrl && existing.logoUrl !== info.logoUrl) patch.logoUrl = info.logoUrl;
+    const named = namedMetadata(info);
+    const stored = existing.metadata ?? {};
+    if (Object.entries(named).some(([key, value]) => stored[key as keyof typeof named] !== value)) {
+      patch.metadata = { ...stored, ...named };
+    }
     if (Object.keys(patch).length === 0)
       return { status: 'unchanged', token: toPublicToken(existing) };
     await Token.updateOne({ address: info.address }, { $set: patch });
@@ -177,13 +194,8 @@ export async function registerFactoryToken(
     logoUrl: info.logoUrl,
     ...hiddenFields({ name: info.name, symbol: info.symbol, logoUrl: info.logoUrl }),
   };
-  if (info.logoUrl || info.description || info.website) {
-    doc.metadata = {
-      ...(info.logoUrl ? { logoUrl: info.logoUrl } : {}),
-      ...(info.description ? { description: info.description } : {}),
-      ...(info.website ? { website: info.website } : {}),
-    };
-  }
+  const metadata = namedMetadata(info);
+  if (Object.keys(metadata).length > 0) doc.metadata = metadata;
   // $setOnInsert keeps a concurrent registration of the same address idempotent
   await Token.updateOne({ address: info.address }, { $setOnInsert: doc }, { upsert: true });
 

@@ -436,7 +436,8 @@ export async function GET(request: NextRequest) {
 - 単発実行（フラグ付き）は終わったら `process.exit(0)` する。キャッシュのタイマーなどが残り、以前は終了しなかった
 - テストは `tests/tools/tokens.test.ts`（`main()` を通す）。ロジックを変えたら、TK01 で `~/tokens-refactor/` の `reset.js` → `tokens --once` → `export.js` の結果を前後で比べる
 - LP の登録は 1 本: LP 同期・スキャン・コントラクトが作ったコントラクトの採用のどれが先に見つけても、`registerTokenContract()` で登録して `markPair()` が LP として名前を付ける（2026-11-30 まで、LP 同期が先だと `verified: true`・既定値なしの別の形の文書になっていた）
-- 残っている順序依存（未修正）: Launchpad のトークンは、スキャンが先に登録すると `metadata` が入らない（`logoUrl` は 2026-11-30 から同期が追従する。`lib/launchpad/sync.ts`）
+- Launchpad のトークンも登録順に依存しない: スキャンが先に登録した文書にも、Launchpad の同期（`lib/launchpad/sync.ts` の `registerFactoryToken()`）がチェーンの言うロゴ・説明・サイト（`logoUrl` と `metadata`）を入れる。チェーンが値を持たない項目は保存値を残す（2026-11-30 まで、スキャンが先だと `metadata` が入らず、Etherscan 形式の `tokeninfo` の `description` / `website` が空だった）
+- 残っている制限（未修正）: `adoptContractsCreatedByContracts()` は、コントラクトが作ったコントラクトを毎回すべて読む（VirBiCoin は 44 件。ファクトリーが何百万もコントラクトを作るチェーンでは、位置を覚えて差分だけ読む形に変える）
 
 ### トークン詳細 API（app/api/tokens/[address]/route.ts）
 

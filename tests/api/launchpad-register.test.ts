@@ -388,4 +388,56 @@ describe('/api/launchpad/sync', () => {
       ((await Token.findOne({ address: LEGACY_TOKEN }).lean()) as { logoUrl?: string }).logoUrl
     ).toBe('https://kept.example/old.png');
   });
+
+  it('ends with the same record whether the token scan or the sync saw a token first', async () => {
+    const token = world.tokens.get(V2_TOKEN);
+    if (!token) throw new Error('fixture token missing');
+    token.description = 'A sample';
+    token.website = 'https://sample.example';
+    const stored = async () =>
+      (await Token.findOne({ address: V2_TOKEN }).lean()) as Record<string, unknown>;
+
+    // the sync first
+    await syncLaunchpadTokens();
+    const syncFirst = await stored();
+    expect(syncFirst.metadata).toEqual({
+      logoUrl: 'https://explorer.example/img/SMP.svg',
+      description: 'A sample',
+      website: 'https://sample.example',
+    });
+
+    // the token scan first: its record knows nothing of the factory
+    await Token.deleteMany({});
+    await Token.collection.insertOne({
+      address: V2_TOKEN,
+      name: 'Sample Token',
+      symbol: 'SMP',
+      type: 'VRC-20',
+      holders: 1,
+      supply: '1000',
+    });
+    expect(await syncLaunchpadTokens()).toMatchObject({ updated: 1 });
+    const scanFirst = await stored();
+    for (const field of [
+      'metadata',
+      'logoUrl',
+      'factory',
+      'factoryVerified',
+      'createdBy',
+      'source',
+    ]) {
+      expect(scanFirst[field], field).toEqual(syncFirst[field]);
+    }
+    expect(await syncLaunchpadTokens()).toMatchObject({ updated: 0 });
+
+    // what the chain does not name stays as stored (a legacy factory records no metadata)
+    await Token.updateOne(
+      { address: LEGACY_TOKEN },
+      { $set: { metadata: { description: 'kept', website: 'https://kept.example' } } }
+    );
+    await syncLaunchpadTokens();
+    expect(
+      ((await Token.findOne({ address: LEGACY_TOKEN }).lean()) as Record<string, unknown>).metadata
+    ).toEqual({ description: 'kept', website: 'https://kept.example' });
+  });
 });
