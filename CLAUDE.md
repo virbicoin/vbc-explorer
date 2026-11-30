@@ -662,6 +662,7 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - **画面はサーバーを通さない**: 読み取りはブラウザからノード（wagmi の public client）へ、書き込みは接続したウォレットへ。サーバーの `/api/contract/interact`（固定の読み取り関数だけを呼ぶ）は API の利用者のために残してあるが、この画面は使わない
 - **ABI は検証済みコントラクトなら自動で読む**（`/api?module=contract&action=getsourcecode`）。未検証のときだけ貼り付け欄を出す
 - **書き込みは、先に接続中のアカウントでノードに試してから（`simulateContract`）ウォレットに頼む。** 失敗する呼び出しは、コントラクトの理由（`already confirmed`・`not owner`・`not executable` など）を出して、署名を求めない
+- **失敗の文は `failureText(error, abi)` で作る**（`lib/contract/abi-input.ts`）。ノードの応答に入っている revert データを、その ABI の error と `Error(string)` / `Panic(uint256)` で読む。Geth 系（Gvbc）は 16 進のまま、OpenEthereum 系（Ovbc）は `VM execution error.` に `Reverted 0x…` を添えて返す。後者を viem は「RPC Request failed.」としか言わないので、viem の `shortMessage` をそのまま出さない（公開 RPC の後ろがどちらのクライアントでも同じ文になる）。呼び出しには関数 1 つと ABI の error だけを渡す（`[fn, ...abiErrors(abi)]`。ABI 全体を渡すと、オーバーロードの選択を viem に任せることになる）
 - 入力欄の値は `lib/contract/abi-input.ts` の `parseAbiArgument()` で型に合わせる（address・整数・bool・bytes・string はそのまま、配列とタプルは JSON。範囲外や形の違う値は送らずにその欄の説明を出す）。表示は `formatAbiValue()`（整数は 10 進）
 - **呼び出しデータ（bytes）は、相手が検証済みなら関数の形で見せる**（`describeCalldata()`）: 読み取り結果に address と bytes が並んでいれば「その address への呼び出し」として表示し、address と bytes の両方を引数に取る書き込み（マルチシグの `submitTransaction(destination, value, data)`）では、宛先の関数を選んで bytes を組み立てられる（`encodeCall()`）
 - 古典的なマルチシグの形（`transactions(uint256)` が宛先と呼び出しデータを返す）のコントラクトでは、`transactionId` という名前の引数の欄の下に、その取引が何を呼ぶかと実行済みかを出す（確認・実行の前に中身が分かる）。未実行（`executed` が false）の取引は、ノードで「そのコントラクトから宛先への呼び出し」として試し（`eth_call`、from はそのコントラクト）、通るか・失敗の理由を出す。特定のコントラクトのアドレスや名前はコードに書かない
@@ -673,7 +674,8 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - 開くと「Verified · MultiSigTimelock」、Read 16・Write 9。`transactions(7)` の結果に「Calls VBCBridgeVault ← addValidator(0x04fC…)」
 - `confirmTransaction` に 7 を入れると「Transaction 7 (not executed yet): … addValidator(…)」。まだ確認していない owner のアドレスでは、ウォレットに `confirmTransaction(7)` の 1 件だけを頼む。確認済みの owner は `already confirmed`、owner でないアドレスは `not owner`、待ち時間内の実行は `not executable` と出て、どれもウォレットには何も頼まない
 - `submitTransaction` に金庫のアドレスを入れると金庫の関数を選べ、`setThreshold(3)` を選ぶと bytes が入り「Calls VBCBridgeVault ← setThreshold(3)」と出る
-- 未実行の 7・8・9 は「Tried now, this call succeeds.」、実行済みの 3 には試した結果を出さない。ノードの応答を revert に差し替えると「Tried now, this call fails: Execution reverted with reason: …」と赤で出る
+- 未実行の 7・8・9 は「Tried now, this call succeeds.」、実行済みの 3 には試した結果を出さない。ノードの応答を revert に差し替えると「Tried now, this call fails. The call reverted: …」と赤で出る
+- 失敗の理由は、TK01 のノード（Gvbc）の実際の応答でも、OpenEthereum の形に差し替えた応答でも同じ文（「The call reverted: already confirmed」）で、どちらもウォレットには何も頼まない
 - 採掘後の表示は、代役ウォレットに過去の取引のハッシュを返させて確かめた: 過去の `executeTransaction(3)` で「VBCBridgeVault: ThresholdChanged(threshold: 4)」「MultiSigTimelock: Execution(transactionId: 3)」
 - 過去の実行 7 件のガスは 43,891〜95,241 で、ノードの見積もりそのままの上限で内側の呼び出しまで通っている。見積もりは「外側の取引が失敗しない最小のガス」なので、内側の呼び出しがずっと大きい（必要なガスが、外側の失敗時の後始末の約 63 倍を超える。数十万ガス）と「内側はガス切れ・外側は成功」の値になりうる。そのときもイベントに `ExecutionFailure` と出て、ガスの上限を上げてやり直せる
 
