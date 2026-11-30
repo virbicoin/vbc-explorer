@@ -8,6 +8,7 @@ import {
   depositTermsAt,
   hasDepositFee,
   normalizeDepositTerms,
+  upcomingDepositTerms,
   type BridgeRoute,
 } from '@/app/bridge/lib/config';
 
@@ -89,5 +90,23 @@ describe('hasDepositFee', () => {
         ])
       )
     ).toBe(false);
+  });
+});
+
+describe('upcomingDepositTerms', () => {
+  const terms = normalizeDepositTerms(
+    [
+      { fromBlock: 100, min: '100', fee: '10' },
+      { fromBlock: 200, min: '0', fee: '0' },
+    ],
+    18
+  );
+
+  it('is the next rule that has not started', () => {
+    expect(upcomingDepositTerms(terms, 50)).toEqual(terms[0]);
+    expect(upcomingDepositTerms(terms, 99)).toEqual(terms[0]);
+    expect(upcomingDepositTerms(terms, 100)).toEqual(terms[1]);
+    expect(upcomingDepositTerms(terms, 200)).toBeNull();
+    expect(upcomingDepositTerms([], 1)).toBeNull();
   });
 });

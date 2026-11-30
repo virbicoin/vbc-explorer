@@ -47,6 +47,8 @@ export interface BridgeSource {
   nativeSymbol: string;
   rpcUrl: string;
   explorer: string;
+  /** Average seconds between blocks (config.json `network.blockTime`), for "in about …" texts. */
+  blockTime: number;
 }
 
 /** What leaves the source chain on a given route. */
@@ -181,6 +183,14 @@ export function normalizeDepositTerms(
   return terms.sort((a, b) => a.fromBlock - b.fromBlock);
 }
 
+/** The next rule that has not started at `blockNumber` (terms the page announces in advance); null when none. */
+export function upcomingDepositTerms(
+  terms: DepositTerms[],
+  blockNumber: number
+): DepositTerms | null {
+  return terms.find((rule) => rule.fromBlock > blockNumber) ?? null;
+}
+
 /** Whether deposits on this route pay a bridge fee under its newest rule (decides the wording of the page). */
 export const hasDepositFee = (route: BridgeRoute): boolean =>
   (route.depositTerms.at(-1)?.fee ?? 0n) > 0n;
@@ -273,6 +283,7 @@ export async function fetchBridgeConfig(): Promise<BridgeConfig | null> {
     nativeSymbol: cfg.currency?.symbol ?? net.name,
     rpcUrl: net.rpcUrl,
     explorer: net.explorer,
+    blockTime: Number(net.blockTime) > 0 ? Number(net.blockTime) : 12,
   };
 
   // Prefer the multi-route shape; fall back to the legacy single vault/remote.

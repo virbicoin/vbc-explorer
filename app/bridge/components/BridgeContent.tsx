@@ -20,6 +20,7 @@ import {
   ROUTER_ABI,
   VAULT_ABI,
   depositTermsAt,
+  upcomingDepositTerms,
 } from '../lib/config';
 import { useBridge } from './BridgeProvider';
 
@@ -155,6 +156,18 @@ export function BridgeContent() {
   const receivedWei = !belowMinimum && amountWei > terms.fee ? amountWei - terms.fee : 0n;
   const termAmount = (value: bigint) =>
     `${Number(formatUnits(value, decimals)).toLocaleString(undefined, { maximumFractionDigits: 6 })} ${asset.symbol}`;
+  // terms that start at a later block are announced on the form before they apply
+  const upcoming =
+    direction === 'deposit' && sourceBlock !== undefined
+      ? upcomingDepositTerms(route.depositTerms, Number(sourceBlock) + 1)
+      : null;
+  const upcomingIn = (() => {
+    if (!upcoming || sourceBlock === undefined) return '';
+    const seconds = (upcoming.fromBlock - Number(sourceBlock)) * source.blockTime;
+    if (seconds >= 172800) return `${Math.round(seconds / 86400)} days`;
+    if (seconds >= 5400) return `${Math.round(seconds / 3600)} hours`;
+    return `${Math.max(1, Math.round(seconds / 60))} minutes`;
+  })();
 
   // ---- Auto-conversion quote (deposit with receiveAs != wrapped) -----------
   const autoPath = useMemo<Address[]>(() => {
@@ -424,6 +437,19 @@ export function BridgeContent() {
               {terms.min > 0n && `Minimum ${termAmount(terms.min)}`}
               {terms.min > 0n && terms.fee > 0n && ' · '}
               {terms.fee > 0n && `Bridge fee ${termAmount(terms.fee)}`}
+            </div>
+          )}
+          {upcoming && (
+            <div className="text-xs text-amber-300/90 mt-2">
+              From block {upcoming.fromBlock.toLocaleString()} (in about {upcomingIn}):{' '}
+              {upcoming.min > 0n || upcoming.fee > 0n
+                ? [
+                    upcoming.min > 0n && `minimum ${termAmount(upcoming.min)}`,
+                    upcoming.fee > 0n && `bridge fee ${termAmount(upcoming.fee)}`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                : 'no minimum and no bridge fee'}
             </div>
           )}
         </div>
