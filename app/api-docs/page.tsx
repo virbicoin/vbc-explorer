@@ -707,17 +707,25 @@ const apiCategories: ApiCategory[] = [
       {
         method: 'GET',
         path: '/api/tokens/[address]',
-        description: 'Get token details',
-        params: ['address (required) - Token contract address'],
+        description:
+          'Token details with one page of holders and transfers (and items of an NFT collection); 404 when the address is no token',
+        params: [
+          'address (required) - Token contract address',
+          'holdersPage, holdersLimit (optional)',
+          'transfersPage, transfersLimit (optional)',
+          'nftsPage, nftsLimit (optional) - NFT collections, at most 12 items',
+          'tokenId (optional) - one NFT instead: metadata, owner (null when burned), creator, createdAt, transfers',
+        ],
         response:
-          '{"address":"0x...","name":"...","symbol":"...","decimals":...,"totalSupply":"...","holders":...}',
+          '{"token":{"address":"0x...","name":"...","symbol":"...","type":"VRC-20","isNFT":false,"decimals":18,"totalSupply":"1,000","totalSupplyRaw":"1000000000000000000000","verified":true,"logoUrl":null,"creator":"0x...","contractCreateTxHash":"0x...","createdAt":"..."},"contract":{"verified":true,"name":"...","compiler":"..."},"statistics":{"holders":...,"transfers":...,"transfers24h":...,"age":...},"holders":[{"rank":1,"address":"0x...","balance":"...","balanceRaw":"...","percentage":"12.34","tokenIds":[]}],"transfers":[{"hash":"0x...","from":"0x...","to":"0x...","value":"...","valueRaw":"...","blockNumber":...,"timestamp":"..."}],"pagination":{"holders":{"page":1,"limit":20,"total":...,"totalPages":...},"transfers":{...}}}',
       },
       {
         method: 'GET',
         path: '/api/tokens/[address]/balance',
-        description: 'Get token balance for a holder',
-        params: ['address (required) - Token address', 'holder (required) - Holder address'],
-        response: '{"balance":"...","formatted":"..."}',
+        description: 'Get the token balance of a holder (zero when it holds none)',
+        params: ['address (required) - Token address', 'wallet (required) - Holder address'],
+        response:
+          '{"address":"0x...","balance":"1,234.5","balanceRaw":"1234500000000000000000","percentage":"12.34","rank":3}',
       },
     ],
   },

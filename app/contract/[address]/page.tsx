@@ -18,6 +18,7 @@ import {
 import Link from 'next/link';
 import DisplayName, { displayNameText } from '@/components/DisplayName';
 import { initializeCurrencyConfig, getCurrencySymbol } from '../../../lib/client-config';
+import { formatTokenAmount } from '@/lib/utils/format';
 
 interface ContractData {
   address: string;
@@ -112,6 +113,8 @@ export default function ContractPage({ params }: { params: Promise<{ address: st
   const [contract, setContract] = useState<ContractData | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [tokenTransfers, setTokenTransfers] = useState<TokenTransfer[]>([]);
+  /** All transfers of the token; `tokenTransfers` holds the newest page of them. */
+  const [tokenTransferCount, setTokenTransferCount] = useState(0);
   const [tokenHoldings, setTokenHoldings] = useState<TokenHolding[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -185,27 +188,44 @@ export default function ContractPage({ params }: { params: Promise<{ address: st
       try {
         const tokenRes = await fetch(`/api/tokens/${address}`);
         if (tokenRes.ok) {
-          const tokenData = await tokenRes.json();
-          if (tokenData && tokenData.address) {
+          // { token, statistics, transfers } of /api/tokens/{address}; 404 when it is no token
+          const { token, statistics, transfers } = await tokenRes.json();
+          if (token) {
             setContract((prev) =>
               prev
                 ? {
                     ...prev,
                     isToken: true,
-                    tokenName: tokenData.name,
-                    tokenSymbol: tokenData.symbol,
-                    tokenDecimals: tokenData.decimals,
-                    tokenTotalSupply: tokenData.totalSupply,
-                    tokenHolders: tokenData.holders,
-                    tokenType: tokenData.type || 'VRC-20',
+                    tokenName: token.name,
+                    tokenSymbol: token.symbol,
+                    tokenDecimals: token.decimals,
+                    tokenTotalSupply: token.totalSupplyRaw,
+                    tokenHolders: statistics?.holders,
+                    tokenType: token.type,
                   }
                 : prev
             );
-
-            // Set token transfers
-            if (tokenData.transfers) {
-              setTokenTransfers(tokenData.transfers);
-            }
+            setTokenTransferCount(statistics?.transfers ?? 0);
+            setTokenTransfers(
+              (transfers ?? []).map(
+                (transfer: {
+                  hash: string;
+                  from: string;
+                  to: string;
+                  valueRaw: string;
+                  timestamp: string;
+                  blockNumber: number;
+                }) => ({
+                  transactionHash: transfer.hash,
+                  from: transfer.from,
+                  to: transfer.to,
+                  value: transfer.valueRaw,
+                  tokenAddress: token.address,
+                  timestamp: transfer.timestamp,
+                  blockNumber: transfer.blockNumber,
+                })
+              )
+            );
           }
         }
       } catch {
@@ -355,26 +375,6 @@ export default function ContractPage({ params }: { params: Promise<{ address: st
     }
 
     return null;
-  };
-
-  // Format supply value (for token total supply display)
-  const formatSupplyValue = (value: string, decimals: number = 18) => {
-    try {
-      const numValue = BigInt(value);
-      const divisor = BigInt(10 ** decimals);
-      const integerPart = numValue / divisor;
-      const remainder = numValue % divisor;
-
-      const decimalStr = remainder.toString().padStart(decimals, '0');
-      const significantDecimals = decimalStr.slice(0, 6).replace(/0+$/, '');
-
-      if (significantDecimals) {
-        return `${integerPart.toLocaleString()}.${significantDecimals}`;
-      }
-      return integerPart.toLocaleString();
-    } catch {
-      return value;
-    }
   };
 
   // Format native currency value (Wei to native currency)
@@ -610,7 +610,7 @@ export default function ContractPage({ params }: { params: Promise<{ address: st
                   <span className="text-gray-400">Total Supply:</span>
                   <span className="ml-2 text-white font-medium">
                     {contract.tokenTotalSupply
-                      ? formatSupplyValue(contract.tokenTotalSupply, contract.tokenDecimals || 18)
+                      ? formatTokenAmount(contract.tokenTotalSupply, contract.tokenDecimals ?? 18)
                       : '0'}{' '}
                     {contract.tokenSymbol}
                   </span>
@@ -686,7 +686,7 @@ export default function ContractPage({ params }: { params: Promise<{ address: st
                   <div className="flex justify-between items-center py-3 border-b border-gray-700">
                     <span className="text-gray-400">Token Transfers</span>
                     <span className="text-white font-medium">
-                      {tokenTransfers.length.toLocaleString()}
+                      {tokenTransferCount.toLocaleString()}
                     </span>
                   </div>
                 )}
@@ -842,7 +842,7 @@ export default function ContractPage({ params }: { params: Promise<{ address: st
                         id: 'tokenTransfers',
                         label: 'Token Transfers',
                         icon: ArrowTopRightOnSquareIcon,
-                        count: tokenTransfers.length,
+                        count: tokenTransferCount,
                       },
                     ]
                   : []),
@@ -1262,7 +1262,7 @@ export default function ContractPage({ params }: { params: Promise<{ address: st
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-700">
-                        {tokenTransfers.slice(0, 25).map((transfer, index) => (
+                        {tokenTransfers.map((transfer, index) => (
                           <tr
                             key={`${transfer.transactionHash}-${index}`}
                             className="hover:bg-gray-700/50 transition-colors"
@@ -1300,9 +1300,9 @@ export default function ContractPage({ params }: { params: Promise<{ address: st
                               </Link>
                             </td>
                             <td className="py-3 px-4 text-yellow-400">
-                              {formatSupplyValue(
+                              {formatTokenAmount(
                                 transfer.value,
-                                transfer.tokenDecimals || contract?.tokenDecimals || 18
+                                transfer.tokenDecimals ?? contract?.tokenDecimals ?? 18
                               )}{' '}
                               {transfer.tokenSymbol || contract?.tokenSymbol}
                             </td>
@@ -1330,7 +1330,7 @@ export default function ContractPage({ params }: { params: Promise<{ address: st
                     <p className="text-gray-400">No token transfers found</p>
                   </div>
                 )}
-                {tokenTransfers.length > 25 && (
+                {tokenTransferCount > tokenTransfers.length && (
                   <div className="mt-4 text-center">
                     <Link
                       href={`/token/${address}`}

@@ -35,11 +35,9 @@ interface TokenData {
     totalSupply: string;
     totalSupplyRaw: string;
     verified?: boolean;
-    description?: string;
-    floorPrice?: string;
-    volume24h?: string;
-    creator?: string;
-    logoUrl?: string;
+    /** The address that created the contract (a factory for a token it deployed). */
+    creator?: string | null;
+    logoUrl?: string | null;
   };
   contract?: {
     verified: boolean;
@@ -48,16 +46,13 @@ interface TokenData {
     name: string;
     sourceCode: string | null;
     bytecode: string | null;
-    compilerVersion?: string;
-    metadataVersion?: string;
-  };
+  } | null;
   statistics?: {
     holders: number;
     transfers: number;
-    age: number | string;
-    marketCap: string;
-    totalTransfers?: number;
+    /** Absent for the native coin. */
     transfers24h?: number;
+    age: number | string;
   };
   holders?: Array<{
     rank: number;
@@ -209,11 +204,13 @@ export default function TokenDetailPage({ params }: { params: Promise<{ address:
           `/api/tokens/${address}?holdersPage=${holdersPage}&holdersLimit=${ITEMS_PER_PAGE}&transfersPage=${transfersPage}&transfersLimit=${ITEMS_PER_PAGE}&nftsPage=${nftsPage}&nftsLimit=${NFTS_PER_PAGE}`
         );
 
-        if (!response.ok) {
-          throw new Error('Failed to fetch token/NFT data');
-        }
-
+        // read the answer before looking at the status: an unread one keeps its request open
         const data = await response.json();
+        if (!response.ok) {
+          throw new Error(
+            response.status === 404 ? 'Token not found' : 'Failed to fetch token/NFT data'
+          );
+        }
         setTokenData(data);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unknown error occurred');
@@ -1212,11 +1209,7 @@ export default function TokenDetailPage({ params }: { params: Promise<{ address:
                 <div className="flex justify-between items-center py-3 border-b border-gray-700">
                   <span className="text-gray-400">Total Transfers</span>
                   <span className="text-white font-medium">
-                    {(
-                      tokenData?.statistics?.transfers ||
-                      tokenData?.transfers?.length ||
-                      0
-                    ).toLocaleString()}
+                    {(tokenData?.statistics?.transfers || 0).toLocaleString()}
                   </span>
                 </div>
 

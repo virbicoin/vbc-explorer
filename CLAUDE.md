@@ -404,14 +404,20 @@ NFT 転送の同期では、`tokenAddress + tokenId + blockNumber + to` を一�
 - 1 つのトランザクションが複数の Transfer イベントを発行することがある（バッチ mint/burn）
 - `transactionHash` だけをキーにすると、データが失われてしまう
 
-### トークン所有者の計算（app/api/tokens/[address]/route.ts）
+### トークン詳細 API（app/api/tokens/[address]/route.ts）
 
-NFT の所有者は次のように計算されます:
-1. すべての Transfer イベントをタイムスタンプ順に取得
-2. `tokenOwnership` Map を構築
-3. `to === ZERO_ADDR`（burn）のときに Map から削除
-4. 非ゼロアドレスへの転送時に所有者を設定
-5. 最終的な Map のサイズ = 実際の NFT 供給量（burn 済みを除く）
+トークン画面・NFT 画面・コントラクト画面・Launchpad のトークン画面が読む。2026-11-30 に書き直した（約 1,390 行 → 約 420 行）。
+
+- **値はすべて保存済みのチェーンデータかノードから取る。** トークンでないアドレスと、存在しない `tokenId` は 404。以前は「Unknown Token・供給量 100 万」や乱数の出来高（`volume24h`）、固定の `floorPrice` を 200 で返していた。こういう埋め草は足さない
+- 作成者・作成取引・作成日時は `Transaction.creates`、なければ内部取引の索引の `createdContract`（コントラクトが作ったトークン。作成者はそのファクトリー）から引く。バイトコードの先頭一致で推測しない（以前は全作成取引を毎回読み込んでいた）
+- NFT 1 個（`?tokenId=`）の `owner` は最後の転送の受取人で、焼却済みは null。以前は最初の受取人を返していた
+- NFT コレクションの供給量は今ある ID の数（`lib/services/nft.service.ts` の所有マップ。転送をタイムスタンプ順にたどり、ゼロアドレス・dead アドレス宛てで消す）
+- 代替可能トークン（LP を含む）の供給量はコントラクトの `totalSupply()`。ノードが答えないときだけ保存値
+- `logoUrl` は `sanitizeImageUrl()` を通す（https・公開ホストだけ。ペンテストのトークンは `http://127.0.0.1:…` を返す）。`explorer.legacyUrls` のホストは今のホストに置き換える
+- 転送の `from` は実アドレスのまま返す（mint はゼロアドレス。「System (Mint)」と表示するのは画面の仕事）
+- 金額の整形は `lib/utils/format.ts` の `formatTokenAmount()`（BigInt で計算し 6 桁に丸める。`BigInt(10 ** decimals)` は 22 桁を超えると狂うので使わない）、種別の表記は `lib/contract/erc.ts` の `displayTokenType()`
+- DB の文書は `Plain<IToken>` などモデルの型で読む（`models/index.ts` の `Plain<T>`。`Record<string, unknown>` にキャストしない）
+- テストは `tests/api/token-detail.test.ts`。応答を変えるときは、TK01 で全トークンの応答を前後で比べる
 
 ### データベースコレクション
 
@@ -883,8 +889,10 @@ const total = data.meta?.pagination?.total ?? data.total ?? 0;
 ## API エンドポイント
 
 ### トークン API
-- `GET /api/tokens/[address]` - トークン詳細、保有者、転送、NFT アイテム
-- クエリパラメータ: `holdersPage`, `holdersLimit`, `transfersPage`, `transfersLimit`, `nftsPage`, `nftsLimit`
+- `GET /api/tokens/[address]` - `{ token, contract, statistics, holders, transfers, pagination }`、NFT コレクションは `nftItems` と `pagination.nfts` も。トークンでなければ 404
+  - クエリパラメータ: `holdersPage`, `holdersLimit`, `transfersPage`, `transfersLimit`, `nftsPage`, `nftsLimit`（NFT は 1 ページ 12 個まで）
+  - `?tokenId=<10 進数>` - NFT 1 個: `{ tokenId, address, metadata, owner, creator, createdAt, transfers }`。`tokenMetadata` のレート制限（10/分）
+- `GET /api/tokens/[address]/balance?wallet=<address>` - 保有者 1 人の残高・割合・順位（持っていなければ 0）
 
 ### コントラクト API
 - `POST /api/contract/verify` - コントラクトのソースコードを検証（単一ファイルと Standard JSON Input に対応）
@@ -1079,7 +1087,7 @@ DefiLlama はこのエクスプローラーを VirBiCoin の Blockscout とし�
 
 2. **大きなファイル**
    - ~~`app/api/route.ts`（約 2040 行）~~ → ✅ 465 行へ分割（`lib/api/blockscout/` に account/handlers/proxy/verification/shared を分離）
-   - `app/api/tokens/[address]/route.ts`（約 1500 行・残）
+   - ~~`app/api/tokens/[address]/route.ts`（約 1500 行）~~ → ✅ 約 420 行（2026-11。分割ではなく、使われない処理と偽の値を消した）
    - `tools/tokens.ts`（約 1550 行・残）
 
 3. **DB アクセスの分散**
@@ -1160,7 +1168,7 @@ app/
   api/
     route.ts                # ✅ 薄いディスパッチャ（465 行）
     tokens/[address]/
-      route.ts              # ✅ NFT サービスを利用
+      route.ts              # ✅ NFT サービスを利用（2026-11 に書き直し）
 
 tools/
   tokens.ts                 # ✅ 共有サービス/定数/ヘルパーを利用

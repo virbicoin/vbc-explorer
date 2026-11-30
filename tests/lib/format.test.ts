@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   formatNumber,
+  formatTokenAmount,
   shortenAddress,
   timeAgo,
   formatPercentage,
@@ -23,6 +24,31 @@ describe('formatNumber', () => {
 
   it('returns "0" for NaN input', () => {
     expect(formatNumber('abc')).toBe('0');
+  });
+});
+
+describe('formatTokenAmount', () => {
+  it('scales by the decimals, groups thousands and keeps at most six decimals', () => {
+    expect(formatTokenAmount('1234500000000000000000', 18)).toBe('1,234.5');
+    expect(formatTokenAmount('777075307254', 6)).toBe('777,075.307254');
+    expect(formatTokenAmount('994732232', 0)).toBe('994,732,232');
+    expect(formatTokenAmount('1', 18)).toBe('0'); // less than half a millionth
+    expect(formatTokenAmount('1500000000000', 18)).toBe('0.000002'); // rounded
+    expect(formatTokenAmount(0n, 18)).toBe('0');
+  });
+
+  it('keeps every digit of a supply beyond the double range', () => {
+    expect(formatTokenAmount('123456789012345678901234567890000000000000000000', 18)).toBe(
+      '123,456,789,012,345,678,901,234,567,890'
+    );
+    // 30 decimals: 10 ** 30 is not exact as a double
+    expect(formatTokenAmount('5' + '0'.repeat(30), 30)).toBe('5');
+  });
+
+  it('accepts grouped digits and returns other text unchanged', () => {
+    expect(formatTokenAmount('1,000', 0)).toBe('1,000');
+    expect(formatTokenAmount('N/A', 18)).toBe('N/A');
+    expect(formatTokenAmount('1.5', 18)).toBe('1.5');
   });
 });
 

@@ -1784,9 +1784,9 @@ VirBiCoin (8 VBC, 1 VBC less every 2,100,000 blocks from block 4,200,000, down t
 
 ### Token and NFT APIs
 - `GET /api/tokens` - List all tracked tokens (ERC-20, ERC-721, ERC-1155)
-- `GET /api/tokens/[address]` - Token details, metadata, and holder information
-- `GET /api/nft/[address]` - NFT collection details and metadata
-- `GET /api/nft/[address]/metadata/[tokenId]` - Individual NFT metadata and image URLs
+- `GET /api/tokens/[address]` - A token with its contract, statistics and one page each of holders and transfers (`holdersPage`, `holdersLimit`, `transfersPage`, `transfersLimit`); an NFT collection also lists its items (`nftsPage`, `nftsLimit`, at most 12 a page). 404 when the address is no token
+- `GET /api/tokens/[address]?tokenId=<id>` - One NFT: metadata read from `tokenURI`, the current holder (`owner`, null for a burned token), the contract's creator, the mint time and the transfers. 404 when the id does not exist
+- `GET /api/tokens/[address]/balance?wallet=<address>` - Balance, share and rank of one holder
 
 ### Contract APIs
 - `GET /api/contract/status/[address]` - Contract verification status

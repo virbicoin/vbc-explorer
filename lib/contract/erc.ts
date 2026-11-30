@@ -66,3 +66,13 @@ export function isNftTokenType(type: unknown): boolean {
 export function isFungibleTokenType(type: unknown): boolean {
   return typeof type === 'string' && FUNGIBLE_TYPE_STRINGS.has(type);
 }
+
+/**
+ * The explorer's spelling of a stored token type: 'ERC20' is 'VRC-20', 'ERC721' and 'VRC721' are
+ * 'VRC-721', 'ERC1155' and 'VRC1155' are 'VRC-1155'; any other type ('LP', 'Native', ...) stays.
+ */
+export function displayTokenType(type: unknown): string {
+  const text = typeof type === 'string' ? type : '';
+  const standard = /^(?:ERC|VRC)-?(20|721|1155)$/.exec(text)?.[1];
+  return standard ? `VRC-${standard}` : text;
+}

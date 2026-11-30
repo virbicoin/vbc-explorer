@@ -14,6 +14,25 @@ export function formatNumber(num: number | string): string {
 }
 
 /**
+ * A raw token amount as a decimal number with thousands separators and at most six decimals
+ * (rounded): formatTokenAmount('1234500000000000000000', 18) is '1,234.5'. Computed in integers,
+ * so large supplies keep every digit. Text that is no integer comes back unchanged.
+ */
+export function formatTokenAmount(raw: string | bigint, decimals: number = 18): string {
+  let value: bigint;
+  try {
+    value = BigInt(typeof raw === 'string' ? raw.replace(/,/g, '') : raw);
+  } catch {
+    return String(raw);
+  }
+  const unit = 10n ** BigInt(decimals);
+  const millionths = (value * 1_000_000n + unit / 2n) / unit;
+  const whole = (millionths / 1_000_000n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const fraction = (millionths % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
+  return fraction ? `${whole}.${fraction}` : whole;
+}
+
+/**
  * Shorten address for display (0x1234...5678)
  */
 export function shortenAddress(address: string, chars: number = 4): string {

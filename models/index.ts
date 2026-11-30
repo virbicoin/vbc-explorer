@@ -28,6 +28,9 @@ import { MongoUriConfigError, resolveMongoUri } from '../lib/db/uri';
  */
 
 // Interfaces for TypeScript
+/** A stored document as `.lean()` and the driver return it: the model's fields without the Mongoose document. */
+export type Plain<T> = Omit<T, keyof Document>;
+
 export interface IBlock extends Document {
   number: number;
   hash: string;

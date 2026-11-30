@@ -1,39 +1,23 @@
+/**
+ * GET /api/tokens/{address}/balance?wallet={address}: the stored balance of one holder, its share
+ * of what all holders have and its rank. An address that holds none is answered with zero.
+ */
 import { NextRequest, NextResponse } from 'next/server';
-import { connectDB } from '../../../../../models/index';
-import { requireDb } from '../../../../../lib/db/get-db';
 import {
-  sanitizeAddress,
-  isValidAddress,
-  checkRateLimit,
-  getClientIp,
-  getSecurityHeaders,
-} from '../../../../../lib/security';
+  connectDB,
+  Token,
+  TokenHolder,
+  type IToken,
+  type ITokenHolder,
+  type Plain,
+} from '@/models/index';
+import { isNftTokenType } from '@/lib/contract/erc';
+import { formatTokenAmount } from '@/lib/utils/format';
+import { getSecurityHeaders, sanitizeAddress } from '@/lib/security';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
 
-// Format token amount with proper decimal handling
-const formatTokenAmount = (amount: string, decimals: number = 18, isNFT: boolean = false) => {
-  if (!amount || amount === 'N/A') return amount;
-
-  try {
-    const cleanAmount = amount.replace(/,/g, '');
-
-    if (isNFT) {
-      return cleanAmount;
-    }
-
-    if (cleanAmount.length > 15) {
-      const value = BigInt(cleanAmount);
-      const divisor = BigInt(10 ** decimals);
-      const formatted = Number(value) / Number(divisor);
-      return formatted.toLocaleString();
-    }
-    const numValue = parseFloat(cleanAmount);
-    return numValue.toLocaleString();
-  } catch {
-    const numValue = parseFloat(amount.replace(/,/g, ''));
-    return numValue.toLocaleString();
-  }
-};
+const answer = (body: unknown, status = 200) =>
+  NextResponse.json(body, { status, headers: getSecurityHeaders() });
 
 export async function GET(
   request: NextRequest,
@@ -43,81 +27,36 @@ export async function GET(
     const limited = enforceRateLimit(request, 'api');
     if (limited) return limited;
 
+    const wallet = new URL(request.url).searchParams.get('wallet');
+    if (!wallet) return answer({ error: 'Wallet address is required' }, 400);
+    const tokenAddress = sanitizeAddress((await params).address);
+    const holderAddress = sanitizeAddress(wallet);
+    if (!tokenAddress || !holderAddress) return answer({ error: 'Invalid address format' }, 400);
+
     await connectDB();
-    const { address } = await params;
-    const { searchParams } = new URL(request.url);
-    const walletAddress = searchParams.get('wallet');
-
-    if (!walletAddress) {
-      return NextResponse.json(
-        { error: 'Wallet address is required' },
-        { status: 400, headers: getSecurityHeaders() }
-      );
-    }
-
-    // Validate and sanitize both addresses
-    if (!isValidAddress(address) || !isValidAddress(walletAddress)) {
-      return NextResponse.json(
-        { error: 'Invalid address format' },
-        { status: 400, headers: getSecurityHeaders() }
-      );
-    }
-
-    const sanitizedTokenAddress = sanitizeAddress(address);
-    const sanitizedWalletAddress = sanitizeAddress(walletAddress);
-
-    if (!sanitizedTokenAddress || !sanitizedWalletAddress) {
-      return NextResponse.json(
-        { error: 'Invalid address' },
-        { status: 400, headers: getSecurityHeaders() }
-      );
-    }
-
-    const db = requireDb();
-
-    // Get token info for decimals (using sanitized lowercase address)
-    const token = await db.collection('tokens').findOne({
-      address: sanitizedTokenAddress,
+    const [token, holder] = await Promise.all([
+      Token.findOne({ address: tokenAddress }).select('decimals type').lean() as Promise<Pick<
+        Plain<IToken>,
+        'decimals' | 'type'
+      > | null>,
+      TokenHolder.findOne({
+        tokenAddress,
+        holderAddress,
+      }).lean() as Promise<Plain<ITokenHolder> | null>,
+    ]);
+    const balance = holder?.balance ?? '0';
+    return answer({
+      address: wallet,
+      // an NFT balance is a count; a fungible one is scaled by the token's decimals
+      balance: isNftTokenType(token?.type)
+        ? balance
+        : formatTokenAmount(balance, token?.decimals ?? 18),
+      balanceRaw: balance,
+      percentage: typeof holder?.percentage === 'number' ? holder.percentage.toFixed(2) : '0.00',
+      rank: holder?.rank ?? null,
     });
-
-    const decimals = token?.decimals || 18;
-    const isNFT = token?.type === 'VRC-721' || token?.type === 'VRC-1155';
-
-    // Find the holder in tokenholders collection (using sanitized lowercase addresses)
-    const holder = await db.collection('tokenholders').findOne({
-      tokenAddress: sanitizedTokenAddress,
-      holderAddress: sanitizedWalletAddress,
-    });
-
-    if (holder) {
-      return NextResponse.json(
-        {
-          address: walletAddress,
-          balance: formatTokenAmount(holder.balance as string, decimals, isNFT),
-          balanceRaw: holder.balance,
-          percentage: typeof holder.percentage === 'number' ? holder.percentage.toFixed(2) : '0.00',
-          rank: holder.rank || null,
-        },
-        { headers: getSecurityHeaders() }
-      );
-    }
-
-    // If not found in holders, return 0 balance
-    return NextResponse.json(
-      {
-        address: walletAddress,
-        balance: '0',
-        balanceRaw: '0',
-        percentage: '0.00',
-        rank: null,
-      },
-      { headers: getSecurityHeaders() }
-    );
   } catch (error) {
     console.error('Balance API error:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch balance' },
-      { status: 500, headers: getSecurityHeaders() }
-    );
+    return answer({ error: 'Failed to fetch balance' }, 500);
   }
 }

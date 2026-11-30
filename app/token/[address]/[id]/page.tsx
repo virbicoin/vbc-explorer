@@ -4,14 +4,7 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import Image from 'next/image';
-import {
-  ClipboardDocumentIcon,
-  CubeIcon,
-  UsersIcon,
-  ClockIcon,
-  CodeBracketIcon,
-  CheckCircleIcon,
-} from '@heroicons/react/24/outline';
+import { ClipboardDocumentIcon, CubeIcon, UsersIcon, ClockIcon } from '@heroicons/react/24/outline';
 
 interface TokenMetadata {
   name?: string;
@@ -19,35 +12,14 @@ interface TokenMetadata {
   image?: string;
   attributes?: Array<{ trait_type: string; value: string | number }>;
   tokenURI?: string;
-  createdAt?: string;
   symbol?: string;
   type?: string;
   totalSupply?: string;
-  floorPrice?: string;
-  volume24h?: string;
   collection?: string; // Added for collection name
   verified?: boolean;
 }
 
 // TokenData interface removed (unused)
-
-interface BlockInfo {
-  number: number;
-  hash: string;
-  timestamp?: string;
-  miner?: string;
-  size?: number;
-  difficulty?: number;
-}
-
-interface ContractInfo {
-  verified: boolean;
-  compiler: string | null;
-  language: string | null;
-  name: string;
-  sourceCode: string | null;
-  bytecode: string | null;
-}
 
 interface TokenTransfer {
   hash: string;
@@ -56,23 +28,19 @@ interface TokenTransfer {
   value: string;
   timestamp: string;
   tokenId?: string;
-  blockNumber?: string; // Added for block number
-  status?: number | string | boolean;
-  gasUsed?: string | number;
-  blockHash?: string;
-  contractAddress?: string;
-  input?: string;
-  logs?: unknown[];
-  block?: BlockInfo;
+  blockNumber?: number;
 }
+/** The answer of /api/tokens/{address}?tokenId={id}. */
 interface TokenDetail {
   metadata: TokenMetadata;
-  owner?: string;
-  creator?: string;
-  createdAt?: string;
+  /** The current holder; null for a burned token. */
+  owner?: string | null;
+  /** The address that created the contract. */
+  creator?: string | null;
+  /** When the token was minted. */
+  createdAt?: string | null;
   transfers?: TokenTransfer[];
   address?: string;
-  contract?: ContractInfo;
 }
 
 export default function TokenIdDetailPage() {
@@ -139,7 +107,8 @@ export default function TokenIdDetailPage() {
         const res = await fetch(`/api/tokens/${address}?tokenId=${id}`);
         const data = await res.json();
         if (!cancelled) {
-          setTokenDetail(data);
+          if (res.ok) setTokenDetail(data);
+          else setError(res.status === 404 ? 'Token not found' : 'Failed to fetch data');
           setLoading(false);
         }
       } catch {
@@ -575,74 +544,6 @@ export default function TokenIdDetailPage() {
             <p className="text-gray-400">No transfer history for this token.</p>
           )}
         </div>
-        {/* Contract information */}
-        {tokenDetail?.contract && (
-          <div className="bg-gray-800 rounded-lg border border-gray-700 p-6 mb-8">
-            <h2 className="text-xl font-semibold text-gray-100 mb-4 flex items-center gap-2">
-              <CodeBracketIcon className="w-6 h-6 text-blue-400" />
-              Contract Information
-            </h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div>
-                <div className="text-sm text-gray-400 mb-1">Contract Name</div>
-                <div className="text-white font-mono mb-2">{tokenDetail.contract.name}</div>
-                <div className="text-sm text-gray-400 mb-1">Compiler</div>
-                <div className="text-white font-mono mb-2">
-                  {tokenDetail.contract.compiler || '-'}
-                </div>
-                <div className="text-sm text-gray-400 mb-1">Language</div>
-                <div className="text-white font-mono mb-2">
-                  {tokenDetail.contract.language || '-'}
-                </div>
-                <div className="text-sm text-gray-400 mb-1">Verified</div>
-                {tokenDetail.contract.verified ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-1 bg-green-500/20 text-green-400 rounded text-xs font-medium w-fit">
-                    <CheckCircleIcon className="w-4 h-4" />
-                    Verified
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 px-2 py-1 bg-gray-500/20 text-gray-400 rounded text-xs font-medium w-fit">
-                    Unverified
-                  </span>
-                )}
-              </div>
-              <div>
-                <div className="text-sm text-gray-400 mb-1">Source Code</div>
-                <div className="text-white font-mono mb-2 break-all">
-                  {tokenDetail.contract.sourceCode ? (
-                    <span className="text-green-400">Available</span>
-                  ) : (
-                    <span className="text-red-400">Not Available</span>
-                  )}
-                </div>
-                <div className="text-sm text-gray-400 mb-1">Bytecode</div>
-                <div className="text-white font-mono mb-2 break-all">
-                  {tokenDetail.contract.bytecode ? (
-                    <span className="text-green-400">Available</span>
-                  ) : (
-                    <span className="text-red-400">Not Available</span>
-                  )}
-                </div>
-                <div className="text-sm text-gray-400 mb-1">Contract Address</div>
-                <div className="flex items-center gap-2 mb-2">
-                  <span className="text-white font-mono">{address}</span>
-                  <button
-                    onClick={() => {
-                      navigator.clipboard.writeText(address);
-                      setCopied(true);
-                      setTimeout(() => setCopied(false), 1500);
-                    }}
-                    className="p-1 text-gray-400 hover:text-blue-400 transition-colors"
-                    title="Copy address"
-                  >
-                    <ClipboardDocumentIcon className="w-4 h-4 inline" />
-                  </button>
-                  {copied && <span className="text-green-400 text-xs ml-2">Copied!</span>}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
       </main>
     </div>
   );
