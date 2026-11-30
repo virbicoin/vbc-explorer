@@ -19,10 +19,12 @@ import {
 import { isAddress, parseUnits, type Abi, type AbiFunction } from 'viem';
 import { CodeBracketIcon } from '@heroicons/react/24/outline';
 import {
+  abiErrors,
   abiFunctions,
   describeCalldata,
   describeLog,
   encodeCall,
+  failureText,
   findFunction,
   formatAbiValue,
   functionSignature,
@@ -58,10 +60,6 @@ function loadVerifiedContract(address: string): Promise<VerifiedContract | null>
   }
   return pending;
 }
-
-const message = (error: unknown) =>
-  (error as { shortMessage?: string })?.shortMessage ||
-  (error instanceof Error ? error.message : String(error));
 
 const short = (address: string) => `${address.slice(0, 8)}…${address.slice(-6)}`;
 const field =
@@ -167,7 +165,7 @@ function CalldataBuilder({
               onEncoded(encodeCall(fn, texts));
               setError('');
             } catch (encodeError) {
-              setError(message(encodeError));
+              setError(failureText(encodeError));
             }
           }}
           className="px-3 py-1.5 text-sm bg-gray-600 hover:bg-gray-500 text-white rounded-md"
@@ -243,7 +241,9 @@ function QueuedTransaction({ address, abi, id }: { address: `0x${string}`; abi: 
             value: at('uint256', 'value') as bigint | undefined,
           })
           .then(() => '')
-          .catch((callError) => message(callError) || 'the call reverts');
+          .catch(async (callError) =>
+            failureText(callError, (await loadVerifiedContract(destination))?.abi)
+          );
         if (current) setQueued({ ...found, failure });
       })
       .catch(() => {});
@@ -269,7 +269,7 @@ function QueuedTransaction({ address, abi, id }: { address: `0x${string}`; abi: 
           data-testid="queued-attempt"
         >
           {queued.failure
-            ? `Tried now, this call fails: ${queued.failure}`
+            ? `Tried now, this call fails. ${queued.failure}`
             : 'Tried now, this call succeeds.'}
         </div>
       )}
@@ -339,7 +339,7 @@ function FunctionCard({
           ? parseUnits(value.trim(), getChain().nativeCurrency.decimals)
           : undefined;
     } catch (parseError) {
-      setOutcome({ kind: 'error', text: message(parseError) });
+      setOutcome({ kind: 'error', text: failureText(parseError) });
       return;
     }
     if (!client) {
@@ -351,7 +351,7 @@ function FunctionCard({
       if (!writes) {
         const result = await client.readContract({
           address,
-          abi: [fn],
+          abi: [fn, ...abiErrors(abi)],
           functionName: fn.name,
           args,
         });
@@ -375,7 +375,7 @@ function FunctionCard({
       const { request } = await client.simulateContract({
         account,
         address,
-        abi: [fn],
+        abi: [fn, ...abiErrors(abi)],
         functionName: fn.name,
         args,
         value: sendValue,
@@ -405,7 +405,7 @@ function FunctionCard({
         events,
       });
     } catch (callError) {
-      setOutcome({ kind: 'error', text: message(callError) });
+      setOutcome({ kind: 'error', text: failureText(callError, abi) });
     } finally {
       setBusy(false);
     }
@@ -669,7 +669,7 @@ export function InteractClient() {
       });
       setError('');
     } catch (parseError) {
-      setError(message(parseError));
+      setError(failureText(parseError));
     }
   };
 

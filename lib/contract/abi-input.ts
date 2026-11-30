@@ -4,10 +4,12 @@
  * (no node, no wallet), used in the browser.
  */
 import {
+  decodeErrorResult,
   decodeEventLog,
   decodeFunctionData,
   encodeFunctionData,
   isAddress,
+  parseAbi,
   toFunctionSelector,
   type Abi,
   type AbiFunction,
@@ -230,4 +232,44 @@ export function describeLog(
 export function encodeCall(fn: AbiFunction, texts: string[]): `0x${string}` {
   const args = fn.inputs.map((input, index) => parseAbiArgument(input, texts[index] ?? ''));
   return encodeFunctionData({ abi: [fn], functionName: fn.name, args });
+}
+
+/** The errors of an ABI: passed along with a single function, they let a revert be read. */
+export function abiErrors(abi: Abi): Abi {
+  return abi.filter((entry) => entry.type === 'error');
+}
+
+const REVERT_ERRORS = parseAbi(['error Error(string)', 'error Panic(uint256)']);
+
+/**
+ * Why a call failed, as text for the page. The revert data in the node's answer is read here, with
+ * the errors of `abi`: a Geth-family node answers it as hex, an OpenEthereum-family node answers
+ * `VM execution error.` with `Reverted 0x…` (or the fault of the VM) as data, which viem reports
+ * as a request that failed. Without such data it is the message of the error.
+ */
+export function failureText(error: unknown, abi: Abi = []): string {
+  type Link = { code?: unknown; data?: unknown; cause?: unknown };
+  for (let link = error as Link | undefined; link; link = link.cause as Link | undefined) {
+    if (typeof link.data !== 'string') continue;
+    const reverted = /^(Reverted )?(0x[0-9a-fA-F]*)$/.exec(link.data);
+    if (!reverted) {
+      if (link.code === -32015) return `The call failed: ${link.data}`;
+      continue;
+    }
+    try {
+      const { errorName, args } = decodeErrorResult({
+        abi: [...abiErrors(abi), ...REVERT_ERRORS],
+        data: reverted[2] as `0x${string}`,
+      });
+      const values = (args ?? []).map(formatAbiValue).join(', ');
+      return `The call reverted: ${errorName === 'Error' ? values : `${errorName}(${values})`}`;
+    } catch {
+      // data of no known error: what viem made of it, or that it reverted at least
+      if (reverted[1]) return 'The call reverted';
+    }
+  }
+  return (
+    (error as { shortMessage?: string } | undefined)?.shortMessage ||
+    (error instanceof Error ? error.message : String(error))
+  );
 }

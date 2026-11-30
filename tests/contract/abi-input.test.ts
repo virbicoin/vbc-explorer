@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   encodeAbiParameters,
+  encodeErrorResult,
   encodeEventTopics,
   parseAbi,
   type AbiFunction,
@@ -15,6 +16,7 @@ import {
   describeCalldata,
   describeLog,
   encodeCall,
+  failureText,
   findFunction,
   formatAbiValue,
   functionSignature,
@@ -255,6 +257,62 @@ describe('describeLog', () => {
         data: '0x00',
       })
     ).toBeNull();
+  });
+});
+
+describe('failureText', () => {
+  const ERRORS = parseAbi(['error Error(string)', 'error Panic(uint256)']);
+  const CUSTOM = parseAbi(['error NotOwner(address caller)', 'function pause()']);
+  const reason = encodeErrorResult({
+    abi: ERRORS,
+    errorName: 'Error',
+    args: ['already confirmed'],
+  });
+  const custom = encodeErrorResult({ abi: CUSTOM, errorName: 'NotOwner', args: [A] });
+  // the chain of errors viem throws: its own message outside, the node's answer inside
+  const fromNode = (answer: object, shortMessage = 'RPC Request failed.') => ({
+    shortMessage,
+    cause: { shortMessage, cause: answer },
+  });
+
+  it('reads the revert data of an OpenEthereum-family node, which viem leaves as a failed request', () => {
+    const answer = (data: string) => ({ code: -32015, message: 'VM execution error.', data });
+    expect(failureText(fromNode(answer(`Reverted ${reason}`)))).toBe(
+      'The call reverted: already confirmed'
+    );
+    expect(failureText(fromNode(answer(`Reverted ${custom}`)), CUSTOM)).toBe(
+      `The call reverted: NotOwner(${A})`
+    );
+    expect(failureText(fromNode(answer(`Reverted ${custom}`)))).toBe('The call reverted');
+    expect(failureText(fromNode(answer('Reverted 0x')))).toBe('The call reverted');
+    expect(failureText(fromNode(answer('Out of gas')))).toBe('The call failed: Out of gas');
+  });
+
+  it('reads the revert data of a Geth-family node as well', () => {
+    const answer = (data: string) => ({ code: 3, message: 'execution reverted', data });
+    expect(failureText(fromNode(answer(reason), 'Execution reverted for an unknown reason.'))).toBe(
+      'The call reverted: already confirmed'
+    );
+    expect(failureText(fromNode(answer(custom), 'unknown reason'), CUSTOM)).toBe(
+      `The call reverted: NotOwner(${A})`
+    );
+    const panic = encodeErrorResult({ abi: ERRORS, errorName: 'Panic', args: [17n] });
+    expect(failureText(fromNode(answer(panic)))).toBe('The call reverted: Panic(17)');
+    // data of an error the ABI does not have: what viem said
+    expect(failureText(fromNode(answer(custom), 'Execution reverted for an unknown reason.'))).toBe(
+      'Execution reverted for an unknown reason.'
+    );
+  });
+
+  it('is the message of an error without revert data', () => {
+    expect(failureText(new Error('uint256: a whole number'))).toBe('uint256: a whole number');
+    expect(failureText({ shortMessage: 'User rejected the request.', message: 'long' })).toBe(
+      'User rejected the request.'
+    );
+    expect(failureText(fromNode({ code: -32000, message: 'insufficient funds' }, 'short'))).toBe(
+      'short'
+    );
+    expect(failureText('text')).toBe('text');
   });
 });
 
