@@ -250,7 +250,16 @@ export async function replaceBlock(
   if (oldHash) {
     const hashes = await oldTransactionHashes(existing, oldHash);
     if (hashes.length > 0) {
-      const transfers = await TokenTransfer.deleteMany({ transactionHash: { $in: hashes } });
+      // The tokens that lose transfers here get their holders computed again, also when the
+      // canonical block has no transfer of theirs (then nothing else would trigger it and the
+      // holders of the orphaned transfers stayed). Marked before the delete: a crash in
+      // between costs one recomputation, not a stale list.
+      const orphaned = { transactionHash: { $in: hashes } };
+      const tokens = (await TokenTransfer.distinct('tokenAddress', orphaned)) as string[];
+      if (tokens.length > 0) {
+        await Token.updateMany({ address: { $in: tokens } }, { $inc: { reorgedTransfers: 1 } });
+      }
+      const transfers = await TokenTransfer.deleteMany(orphaned);
       deletedTokenTransfers = transfers.deletedCount ?? 0;
     }
     const internal = await InternalTransaction.deleteMany({
@@ -278,8 +287,11 @@ export async function replaceBlock(
 
   const { block, transactions } = await buildBlockDocuments(node, nodeBlock, deps);
   if (uncleReward !== undefined) block.uncleReward = uncleReward;
-  await upsertBlocks([block]);
+  // The block goes in last: a stored block says that its transactions are stored. Written first,
+  // a failure between the two writes left the block without them, and the next attempt found the
+  // hash it expected and took the height for done (processNewBlock, verifyConfirmationWindow).
   await upsertTransactions(transactions);
+  await upsertBlocks([block]);
   // VRC-20 / LP tokens read their Transfer events again from the replaced height
   await Token.updateMany(
     { transfersScannedTo: { $gte: height } },

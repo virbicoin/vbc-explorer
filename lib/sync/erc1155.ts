@@ -37,7 +37,7 @@ import { ERC_CODES, ERC1155_INTERFACE_ID } from '../contract/erc';
 import { hiddenFields } from '../security/display-name';
 import { DEAD_ADDR } from '../services/nft.service';
 import { logger } from '../logger';
-import { claimRange, completeRange, loadRangeScan } from './range-scan';
+import { claimRange, completeRange, loadRangeScan, nextStoredRange } from './range-scan';
 import { dbHeadNumber } from './reorg';
 
 export const VRC1155_TYPE = 'VRC-1155';
@@ -370,8 +370,23 @@ export async function syncErc1155Range(
     await TokenTransfer.collection.insertMany(docs.slice(start, start + 1000), { ordered: false });
   }
 
-  const touchedTokens = [...new Set(docs.map((doc) => doc.tokenAddress))];
+  // Also the VRC-1155 tokens a reorganisation took transfers from (replaceBlock() counts them
+  // in `reorgedTransfers`): the canonical range may hold no transfer of theirs, and their holders
+  // would stay as the orphaned transfers left them.
+  const reorged = (await Token.find({ type: VRC1155_TYPE, reorgedTransfers: { $gt: 0 } })
+    .select('address reorgedTransfers')
+    .lean()) as Array<{ address: string; reorgedTransfers: number }>;
+  const touchedTokens = [
+    ...new Set([...docs.map((doc) => doc.tokenAddress), ...reorged.map((token) => token.address)]),
+  ];
   for (const token of touchedTokens) await refreshErc1155Holders(token);
+  for (const token of reorged) {
+    // not when another reorganisation counted on meanwhile: the next range computes them again
+    await Token.updateOne(
+      { address: token.address, reorgedTransfers: token.reorgedTransfers },
+      { $set: { reorgedTransfers: 0 } }
+    );
+  }
   return { from, to, logs: logs.length, transfers: docs.length, registered, touchedTokens };
 }
 
@@ -385,7 +400,7 @@ export interface Erc1155SyncResult {
 /** Sync VRC-1155 transfers up to the confirmed head (stored head − confirmations − 1). */
 export async function syncErc1155ToConfirmedHead(
   node: Erc1155Node,
-  options: { confirmations: number; rangeBlocks?: number; maxRanges?: number }
+  options: { confirmations: number; rangeBlocks?: number; maxRanges?: number; firstBlock?: number }
 ): Promise<Erc1155SyncResult> {
   const rangeBlocks = options.rangeBlocks ?? 100_000;
   const total: Erc1155SyncResult = {
@@ -400,10 +415,14 @@ export async function syncErc1155ToConfirmedHead(
     const state = await loadRangeScan('erc1155');
     total.lastScannedBlock = state.lastScannedBlock;
     if (head === null) break;
-    const confirmedHead = head - options.confirmations - 1;
-    if (state.lastScannedBlock >= confirmedHead) break;
-    const from = state.lastScannedBlock + 1;
-    const to = Math.min(from + rangeBlocks - 1, confirmedHead);
+    // not past a block that is not stored yet: the transfers take their time from the blocks
+    const range = await nextStoredRange('erc1155', state, head, {
+      confirmations: options.confirmations,
+      rangeBlocks,
+      firstBlock: options.firstBlock,
+    });
+    if (!range) break;
+    const { from, to } = range;
     if (!(await claimRange('erc1155', state, to))) continue;
     const result = await syncErc1155Range(node, from, to);
     if (!(await completeRange('erc1155', state, to))) {

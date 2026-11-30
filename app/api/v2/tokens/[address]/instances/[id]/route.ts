@@ -47,13 +47,11 @@ export async function GET(
 
     const limited = enforceRateLimit(request, 'tokenMetadata', { format: 'v2' });
     if (limited) return limited;
-    const { metadata } = Number.isSafeInteger(Number(id))
-      ? await fetchNftMetadata(address, Number(id), {
-          isNftContract,
-          readTokenUri,
-          ipfsGateway: readConfig().images?.ipfsGateway,
-        })
-      : { metadata: null };
+    const { metadata } = await fetchNftMetadata(address, id, {
+      isNftContract,
+      readTokenUri,
+      ipfsGateway: readConfig().images?.ipfsGateway,
+    });
     const unique = info.type === 'ERC-721';
     const owner = unique && last.to !== ZERO ? String(last.to) : null;
     const facts = owner ? await loadAddressFacts([owner]) : undefined;

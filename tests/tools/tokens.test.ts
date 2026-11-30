@@ -17,7 +17,9 @@ import {
   Transaction,
 } from '@/models/index';
 import { TRANSFER_TOPIC } from '@/lib/sync/token-transfers';
+import { replaceBlock } from '@/lib/sync/reorg';
 import { main } from '@/tools/tokens';
+import { FakeNode, block as canonicalBlock } from '../sync/helpers';
 
 const pad = (prefix: string) => `0x${prefix.padEnd(40, '0')}`;
 const ZERO = pad('');
@@ -131,7 +133,7 @@ const transferLog = (
   transactionHash: txHash(n),
   logIndex: `0x${logIndex.toString(16)}`,
 });
-const nftLog = (n: number, block: number, from: string, to: string, tokenId: number) => ({
+const nftLog = (n: number, block: number, from: string, to: string, tokenId: number | bigint) => ({
   address: NFT,
   topics: [TRANSFER_TOPIC, topic(from), topic(to), uint(tokenId)],
   data: '0x',
@@ -339,7 +341,10 @@ describe('npm run tokens -- --once', () => {
       { from: ALICE, to: BOB, value: '1', tokenId: 1, blockNumber: 16 },
       { from: BOB, to: ZERO, value: '1', tokenId: 3, blockNumber: 17 },
     ]);
-    expect(nft[0].logIndex).toBeUndefined();
+    // one document per event: its transaction and its position in the block
+    expect(nft.map((doc) => [doc.transactionHash, doc.logIndex])).toEqual(
+      [21, 22, 23, 24, 25].map((n) => [txHash(n), 0])
+    );
     expect((await tokenAt(COIN))?.transfersScannedTo).toBe(37);
     expect((await tokenAt(NFT))?.transfersScannedTo).toBe(37);
   });
@@ -569,6 +574,153 @@ describe('pairs of the DEX factory', () => {
       supply: '1022',
     });
     expect(second).toEqual(first);
+  });
+});
+
+describe('VRC-721 transfers', () => {
+  const collection = () => TokenTransfer.collection;
+
+  beforeEach(async () => {
+    await Token.collection.insertOne({ address: NFT, type: 'VRC-721' });
+  });
+
+  it('keeps every transfer of an id within one block, and the last one decides the holder', async () => {
+    // A → B → A → B in block 20: the first and the last have the same id, block and recipient
+    logs = [
+      nftLog(31, 10, ZERO, ALICE, 1),
+      nftLog(32, 20, ALICE, BOB, 1),
+      { ...nftLog(33, 20, BOB, ALICE, 1), logIndex: '0x1' },
+      { ...nftLog(34, 20, ALICE, BOB, 1), logIndex: '0x2' },
+    ];
+    await run('--update-single', NFT);
+    const stored = await collection()
+      .find({ tokenAddress: NFT, blockNumber: 20 })
+      .sort({ logIndex: 1 })
+      .toArray();
+    expect(stored.map((doc) => [doc.transactionHash, doc.to])).toEqual([
+      [txHash(32), BOB],
+      [txHash(33), ALICE],
+      [txHash(34), BOB],
+    ]);
+    expect((await holdersOf(NFT)).map((row) => row.holderAddress)).toEqual([BOB]);
+    expect((await tokenAt(NFT))?.supply).toBe('1');
+  });
+
+  it('stores an id above 2^53 − 1 exactly, so two tokens stay two', async () => {
+    const first = 2n ** 53n;
+    const huge = 2n ** 255n + 12345n;
+    logs = [
+      nftLog(31, 10, ZERO, ALICE, first),
+      nftLog(32, 11, ZERO, BOB, first + 1n),
+      nftLog(33, 12, ZERO, BOB, huge),
+      nftLog(34, 13, ZERO, ALICE, 7),
+    ];
+    await run('--update-single', NFT);
+    const stored = await collection()
+      .find({ tokenAddress: NFT })
+      .sort({ blockNumber: 1 })
+      .toArray();
+    // a number while it is exact as one, the decimal string above that
+    expect(stored.map((doc) => doc.tokenId)).toEqual([
+      String(first),
+      String(first + 1n),
+      String(huge),
+      7,
+    ]);
+    expect((await tokenAt(NFT))?.supply).toBe('4');
+    expect(await holdersOf(NFT)).toEqual([
+      { holderAddress: ALICE, balance: '2', percentage: 50, rank: 1 },
+      { holderAddress: BOB, balance: '2', percentage: 50, rank: 2 },
+    ]);
+  });
+
+  it('recomputes the holders after a reorganisation removed the last transfer', async () => {
+    const mint = nftLog(31, 10, ZERO, ALICE, 1);
+    logs = [mint, nftLog(32, 20, ALICE, BOB, 1)];
+    await Transaction.collection.insertOne({
+      hash: txHash(32),
+      blockNumber: 20,
+      blockHash: txHash(900_020),
+    });
+    await run('--update-single', NFT);
+    expect((await holdersOf(NFT)).map((row) => row.holderAddress)).toEqual([BOB]);
+
+    // block 20 is replaced by one without the transfer: the canonical chain never moved the id
+    const replacement = canonicalBlock(20, 'b', txHash(900_019));
+    const result = await replaceBlock(new FakeNode([replacement]), 20, replacement);
+    expect(result.deletedTokenTransfers).toBe(1);
+    expect((await tokenAt(NFT))?.reorgedTransfers).toBe(1);
+    logs = [mint];
+    await run('--update-single', NFT);
+
+    expect((await collection().find({ tokenAddress: NFT }).toArray()).map((doc) => doc.to)).toEqual(
+      [ALICE]
+    );
+    // no transfer of the token in the replaced range, and the holders are right all the same
+    expect((await holdersOf(NFT)).map((row) => row.holderAddress)).toEqual([ALICE]);
+    expect(await tokenAt(NFT)).toMatchObject({ reorgedTransfers: 0, transfersScannedTo: 37 });
+  });
+
+  it('recomputes the holders of a fungible token the same way', async () => {
+    await run('--once');
+    expect((await holdersOf(COIN)).map((row) => row.holderAddress)).toEqual([ALICE, BOB, FACTORY]);
+    await Transaction.collection.insertOne({
+      hash: txHash(12),
+      blockNumber: 12,
+      blockHash: txHash(900_012),
+    });
+    const replacement = canonicalBlock(12, 'b', txHash(900_011));
+    await replaceBlock(new FakeNode([replacement]), 12, replacement);
+    logs = logs.filter((log) => log.transactionHash !== txHash(12));
+    await run('--update-single', COIN);
+    expect(await holdersOf(COIN)).toEqual([
+      { holderAddress: ALICE, balance: '1000000', percentage: 100, rank: 1 },
+    ]);
+  });
+
+  it('replaces the documents stored without a log index once the whole history is read again', async () => {
+    // as stored before 2026-12: no log index, and the two transfers to BOB in block 20 as one
+    await collection().insertMany([
+      { tokenAddress: NFT, tokenId: 1, blockNumber: 10, from: ZERO, to: ALICE, value: '1' },
+      { tokenAddress: NFT, tokenId: 1, blockNumber: 20, from: ALICE, to: BOB, value: '1' },
+      { tokenAddress: NFT, tokenId: 1, blockNumber: 20, from: BOB, to: ALICE, value: '1' },
+    ]);
+    await Token.collection.updateOne({ address: NFT }, { $set: { transfersScannedTo: 30 } });
+    logs = [
+      nftLog(31, 10, ZERO, ALICE, 1),
+      nftLog(32, 20, ALICE, BOB, 1),
+      { ...nftLog(33, 20, BOB, ALICE, 1), logIndex: '0x1' },
+      { ...nftLog(34, 20, ALICE, BOB, 1), logIndex: '0x2' },
+    ];
+    asked = [];
+    await run('--update-single', NFT);
+    // read from the first block, not from the marker
+    expect(asked.filter((query) => query.address === NFT)).toEqual([
+      { address: NFT, from: 0, to: 37 },
+    ]);
+    const stored = await collection().find({ tokenAddress: NFT }).toArray();
+    expect(stored).toHaveLength(4);
+    expect(stored.every((doc) => typeof doc.logIndex === 'number')).toBe(true);
+    expect((await holdersOf(NFT)).map((row) => row.holderAddress)).toEqual([BOB]);
+
+    // nothing left to replace: the next run reads on from the marker
+    await storeBlocks(60);
+    asked = [];
+    await run('--update-single', NFT);
+    expect(asked.filter((query) => query.address === NFT)).toEqual([
+      { address: NFT, from: 38, to: 57 },
+    ]);
+  });
+
+  it('keeps the documents without a log index when the history could not be read', async () => {
+    await collection().insertMany([
+      { tokenAddress: NFT, tokenId: 1, blockNumber: 10, from: ZERO, to: ALICE, value: '1' },
+    ]);
+    await Token.collection.updateOne({ address: NFT }, { $set: { transfersScannedTo: 30 } });
+    // the node has no logs for the token (a pruned or different node): nothing is deleted
+    logs = [];
+    await run('--update-single', NFT);
+    expect(await collection().countDocuments({ tokenAddress: NFT })).toBe(1);
   });
 });
 

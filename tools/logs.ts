@@ -23,6 +23,7 @@ import { indexLogs, nodeReceipts, type ReceiptSource } from '../lib/sync/logs';
 import {
   claimRange,
   completeRange,
+  nextStoredRange,
   loadRangeScan,
   loadSkipped,
   recordSkipped,
@@ -49,6 +50,8 @@ export interface IndexLogsToHeadResult {
 
 export interface IndexLogsToHeadOptions {
   confirmations: number;
+  /** Where this explorer's history starts (config.json `startBlock`). */
+  firstBlock?: number;
   concurrency?: number;
   /** Failed attempts per transaction hash, kept across runs by the caller. */
   attempts?: Map<string, number>;
@@ -58,7 +61,8 @@ export interface IndexLogsToHeadOptions {
 
 /**
  * Index the logs of every stored transaction up to the confirmed head
- * (stored head − confirmations − 1). Connection errors are thrown.
+ * (stored head − confirmations − 1), and not past a block that is not stored yet (a backfill
+ * under way). Connection errors are thrown.
  */
 export async function indexLogsToConfirmedHead(
   source: ReceiptSource,
@@ -80,11 +84,13 @@ export async function indexLogsToConfirmedHead(
     const state = await loadRangeScan(SCAN);
     total.lastScannedBlock = state.lastScannedBlock;
     if (head === null) break;
-    const confirmedHead = head - options.confirmations - 1;
-    if (state.lastScannedBlock >= confirmedHead) break;
-
-    const from = state.lastScannedBlock + 1;
-    const to = Math.min(from + RANGE_BLOCKS - 1, confirmedHead);
+    const range = await nextStoredRange(SCAN, state, head, {
+      confirmations: options.confirmations,
+      rangeBlocks: RANGE_BLOCKS,
+      firstBlock: options.firstBlock,
+    });
+    if (!range) break;
+    const { from, to } = range;
     if (!(await claimRange(SCAN, state, to))) continue; // the marker moved: read it again
 
     const result = await indexLogs(source, from, to, {
@@ -185,6 +191,7 @@ Event log indexer
   }
 
   const { confirmations } = resolveSyncSettings(readConfig().sync);
+  const firstBlock = readConfig().startBlock;
   const once = args.includes('--once');
   const attempts = new Map<string, number>();
   const source = nodeReceipts();
@@ -195,6 +202,7 @@ Event log indexer
       const started = Date.now();
       const result = await indexLogsToConfirmedHead(source, {
         confirmations,
+        firstBlock,
         concurrency: 8,
         attempts,
       });

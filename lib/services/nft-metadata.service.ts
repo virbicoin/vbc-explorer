@@ -47,7 +47,7 @@ export interface NftMetadataDeps {
   /** True only for ERC-721 / ERC-1155 contracts (DB classification or ERC-165). */
   isNftContract: (address: string) => Promise<boolean>;
   /** `tokenURI(tokenId)` / `uri(id)` via eth_call; null when the call fails. */
-  readTokenUri: (address: string, tokenId: number) => Promise<string | null>;
+  readTokenUri: (address: string, tokenId: number | string) => Promise<string | null>;
   /** JSON fetcher (defaults to `safeFetchJson`; tests inject a spy). */
   fetchJson?: (url: string, options: SafeFetchOptions) => Promise<SafeFetchResult>;
   ipfsGateway?: string;
@@ -135,7 +135,8 @@ export function sanitizeNftMetadata(
  */
 export async function fetchNftMetadata(
   address: string,
-  tokenId: number,
+  /** The id: a number, or its decimal string (ids are uint256) */
+  tokenId: number | string,
   deps: NftMetadataDeps
 ): Promise<NftMetadataResult> {
   const fetchJson = deps.fetchJson ?? safeFetchJson;
@@ -240,11 +241,15 @@ export async function isNftContract(address: string): Promise<boolean> {
 }
 
 /** `tokenURI(tokenId)` via eth_call; null when the contract has no tokenURI. */
-export async function readTokenUri(address: string, tokenId: number): Promise<string | null> {
+export async function readTokenUri(
+  address: string,
+  tokenId: number | string
+): Promise<string | null> {
   try {
     const contract = { abi: ERC721_ABI as readonly unknown[], address: address as string };
     const uri = await withTimeout(
-      callContract(contract.abi, contract.address, 'tokenURI', [tokenId]),
+      // the exact id: as a number, an id above 2^53 − 1 would ask for another token
+      callContract(contract.abi, contract.address, 'tokenURI', [BigInt(tokenId)]),
       5000
     );
     return typeof uri === 'string' && uri !== '' ? uri : null;

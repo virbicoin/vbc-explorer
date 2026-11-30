@@ -2,7 +2,7 @@
  * Reorg handling (lib/sync/reorg.ts) against mongodb-memory-server with a
  * fake node that serves the canonical chain.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
@@ -256,6 +256,58 @@ describe('processNewBlock', () => {
     const result = await processNewBlock(node, 5, settings);
     expect(result).toMatchObject({ status: 'inserted', reorg: undefined });
     expect(await dbHash(5)).toBe(canonical[5].hash);
+  });
+
+  it('a transaction write that fails leaves no block behind, and the next attempt stores both', async () => {
+    const canonical = canonicalChain(10, { 10: ['0xa', '0xb'] });
+    await seed(canonical.slice(0, 10));
+    const node = new FakeNode(canonical);
+
+    const failure = vi
+      .spyOn(Transaction, 'bulkWrite')
+      .mockRejectedValueOnce(new Error('simulated write interruption'));
+    try {
+      await expect(processNewBlock(node, 10, settings)).rejects.toThrow(
+        'simulated write interruption'
+      );
+    } finally {
+      failure.mockRestore();
+    }
+    // the height is not taken for done: the block is what says "stored"
+    expect(await dbHash(10)).toBeNull();
+    expect(await Transaction.countDocuments({ blockNumber: 10 })).toBe(0);
+
+    expect(await processNewBlock(node, 10, settings)).toMatchObject({
+      status: 'inserted',
+      transactions: 2,
+    });
+    expect(await dbHash(10)).toBe(canonical[10].hash);
+    expect(await Transaction.countDocuments({ blockHash: canonical[10].hash })).toBe(2);
+  });
+
+  it('a failed write while replacing an orphan keeps the orphan in place for the next attempt', async () => {
+    const canonical = canonicalChain(10, { 10: ['0xc'] });
+    const orphan = block(10, 'orp', canonical[9].hash, ['0xdead']);
+    await seed([...canonical.slice(0, 10), orphan]);
+    const node = new FakeNode(canonical);
+
+    const failure = vi
+      .spyOn(Transaction, 'bulkWrite')
+      .mockRejectedValueOnce(new Error('simulated write interruption'));
+    try {
+      await expect(processNewBlock(node, 10, settings)).rejects.toThrow(
+        'simulated write interruption'
+      );
+    } finally {
+      failure.mockRestore();
+    }
+    // still the orphan's hash, so the height is replaced again instead of "already up to date"
+    expect(await dbHash(10)).toBe(orphan.hash);
+
+    expect((await processNewBlock(node, 10, settings)).status).toBe('replaced');
+    expect(await dbHash(10)).toBe(canonical[10].hash);
+    const stored = (await Transaction.find({ blockNumber: 10 }).lean()) as Array<{ hash: string }>;
+    expect(stored.map((doc) => doc.hash)).toEqual(['0xc']);
   });
 });
 

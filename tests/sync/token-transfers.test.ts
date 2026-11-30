@@ -9,8 +9,13 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   TRANSFER_TOPIC,
+  compareNftTokenIds,
   erc20TransferFromLog,
   erc20TransferUpserts,
+  legacyNftTransferFilter,
+  nftTokenId,
+  nftTransferFromLog,
+  parseNftTokenId,
   storeErc20Transfers,
   type Erc20TransferDoc,
   type TransferCollection,
@@ -195,6 +200,99 @@ describe('storeErc20Transfers', () => {
       const ofToken = await collection().find({ tokenAddress: TOKEN, tokenId: null }).toArray();
       expect(ofToken.filter((doc) => doc.logIndex === undefined)).toHaveLength(2);
       expect(ofToken.filter((doc) => doc.logIndex === 3)).toHaveLength(1);
+    });
+  });
+});
+
+describe('VRC-721 transfer documents', () => {
+  const uint = (value: bigint | number) => `0x${value.toString(16).padStart(64, '0')}`;
+  const log = (id: bigint | number, extra: Record<string, unknown> = {}) => ({
+    topics: [TRANSFER_TOPIC, topic(ZERO), topic(USER), uint(id)],
+    data: '0x',
+    blockNumber: '0x14',
+    transactionHash: SWAP.toUpperCase().replace('0X', '0x'),
+    logIndex: '0x3',
+    ...extra,
+  });
+
+  it('stores an id as a number while that is exact, as its decimal string above 2^53 − 1', () => {
+    expect(nftTokenId(0n)).toBe(0);
+    expect(nftTokenId(2n ** 53n - 1n)).toBe(9007199254740991);
+    expect(nftTokenId(2n ** 53n)).toBe('9007199254740992');
+    expect(nftTokenId(2n ** 53n + 1n)).toBe('9007199254740993');
+    expect(nftTokenId('42')).toBe(42);
+    expect(nftTokenId(42)).toBe(42);
+    // the same value whichever way it came in
+    expect(nftTokenId('9007199254740993')).toBe('9007199254740993');
+  });
+
+  it('reads an id from a request: decimal digits only', () => {
+    expect(parseNftTokenId('7')).toBe(7);
+    expect(parseNftTokenId('9007199254740993')).toBe('9007199254740993');
+    expect(parseNftTokenId('1'.repeat(78))).toBe('1'.repeat(78));
+    for (const bad of ['', '-1', '1.5', '0x10', ' 7', '1'.repeat(79), null, 7]) {
+      expect(parseNftTokenId(bad)).toBeNull();
+    }
+  });
+
+  it('orders ids by value', () => {
+    const ids = ['9007199254740993', 3, '9007199254740992', 10, (2n ** 200n).toString()];
+    expect([...ids].sort(compareNftTokenIds)).toEqual([
+      3,
+      10,
+      '9007199254740992',
+      '9007199254740993',
+      (2n ** 200n).toString(),
+    ]);
+    expect(compareNftTokenIds(5, '5')).toBe(0);
+  });
+
+  it('builds one document per event, keyed like a VRC-20 transfer', () => {
+    expect(
+      nftTransferFromLog(log(7), NFT.toUpperCase().replace('0X', '0x'), 1_760_000_200)
+    ).toEqual({
+      tokenAddress: NFT,
+      transactionHash: SWAP,
+      logIndex: 3,
+      blockNumber: 20,
+      from: ZERO,
+      to: USER,
+      value: '1',
+      tokenId: 7,
+      timestamp: new Date(1_760_000_200_000),
+    });
+    expect(nftTransferFromLog(log(2n ** 53n + 1n), NFT, 0)?.tokenId).toBe('9007199254740993');
+    // an id that is not indexed is the event data
+    expect(
+      nftTransferFromLog(
+        log(0, { topics: [TRANSFER_TOPIC, topic(ZERO), topic(USER)], data: uint(12) }),
+        NFT,
+        0
+      )?.tokenId
+    ).toBe(12);
+  });
+
+  it('is no document without what identifies the event', () => {
+    expect(nftTransferFromLog(log(1, { logIndex: undefined }), NFT, 0)).toBeNull();
+    expect(nftTransferFromLog(log(1, { transactionHash: undefined }), NFT, 0)).toBeNull();
+    expect(
+      nftTransferFromLog(log(1, { topics: [TRANSFER_TOPIC, topic(ZERO)] }), NFT, 0)
+    ).toBeNull();
+    expect(
+      nftTransferFromLog(
+        log(1, { topics: [TRANSFER_TOPIC, topic(ZERO), topic(USER)], data: '0x' }),
+        NFT,
+        0
+      )
+    ).toBeNull();
+  });
+
+  it('the documents without a log index are the VRC-721 ones only', () => {
+    expect(legacyNftTransferFilter(NFT.toUpperCase().replace('0X', '0x'))).toEqual({
+      tokenAddress: NFT,
+      tokenId: { $ne: null },
+      tokenType: { $ne: 'VRC-1155' },
+      logIndex: { $exists: false },
     });
   });
 });

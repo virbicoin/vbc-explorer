@@ -27,11 +27,13 @@ import {
 import {
   claimRange,
   completeRange,
+  firstMissingBlock,
   loadRangeScan,
   loadSkipped,
   recordSkipped,
   resetRangeScan,
   rewindRangeScans,
+  storedRange,
 } from '@/lib/sync/range-scan';
 import { indexToConfirmedHead } from '../../tools/internal-txs';
 
@@ -96,18 +98,21 @@ class FakeTraceSource implements TraceSource {
   close() {}
 }
 
-async function seedTransactions() {
-  await Transaction.collection.insertMany([
-    ...NAMES.map((name) => ({ ...fixtures[name].transaction })),
-    {
-      hash: PLAIN_TX,
-      blockNumber: 1_300_000,
-      blockHash: `0x${'cd'.repeat(32)}`,
-      transactionIndex: 0,
-      timestamp: 1_766_000_000,
-      status: 1,
-    },
-  ]);
+/** The fixture transactions, at the heights they have on the chain or at `heightOf(original)`. */
+async function seedTransactions(heightOf: (original: number) => number = (height) => height) {
+  await Transaction.collection.insertMany(
+    [
+      ...NAMES.map((name) => ({ ...fixtures[name].transaction })),
+      {
+        hash: PLAIN_TX,
+        blockNumber: 1_300_000,
+        blockHash: `0x${'cd'.repeat(32)}`,
+        transactionIndex: 0,
+        timestamp: 1_766_000_000,
+        status: 1,
+      },
+    ].map((transaction) => ({ ...transaction, blockNumber: heightOf(transaction.blockNumber) }))
+  );
 }
 
 let mongod: MongoMemoryServer;
@@ -401,12 +406,25 @@ describe('range scan marker', () => {
 });
 
 describe('indexToConfirmedHead (tools/internal-txs.ts)', () => {
-  const HEAD = 1_364_200;
+  // The indexer stays below blocks that are not stored, so this chain is stored whole: the
+  // fixture transactions keep their order, ten blocks apart, on a chain of 100 blocks.
+  const HEAD = 100;
   const CONFIRMATIONS = 12;
+  const ORIGINAL_HEIGHTS = [
+    ...new Set([...NAMES.map((name) => fixtures[name].transaction.blockNumber), 1_300_000]),
+  ].sort((a, b) => a - b);
+  const heightOf = (original: number) => (ORIGINAL_HEIGHTS.indexOf(original) + 1) * 10;
+  const storeBlocks = (from: number, to: number) =>
+    Block.collection.insertMany(
+      Array.from({ length: to - from + 1 }, (_, i) => ({
+        number: from + i,
+        hash: `0xblock${from + i}`,
+      }))
+    );
 
   beforeEach(async () => {
-    await seedTransactions();
-    await Block.collection.insertOne({ number: HEAD, hash: '0xhead' });
+    await seedTransactions(heightOf);
+    await storeBlocks(0, HEAD);
   });
 
   it('indexes up to the confirmed head and registers created contracts', async () => {
@@ -439,7 +457,7 @@ describe('indexToConfirmedHead (tools/internal-txs.ts)', () => {
 
     const first = await indexToConfirmedHead(source, options);
     expect(first.pending?.transactionHash).toBe(swap.transaction.hash);
-    expect(first.lastScannedBlock).toBe(1213898);
+    expect(first.lastScannedBlock).toBe(heightOf(swap.transaction.blockNumber) - 1);
     const second = await indexToConfirmedHead(source, options);
     expect(second.pending?.transactionHash).toBe(swap.transaction.hash);
 
@@ -451,6 +469,85 @@ describe('indexToConfirmedHead (tools/internal-txs.ts)', () => {
       await InternalTransaction.countDocuments({ transactionHash: swap.transaction.hash })
     ).toBe(0);
     expect(await InternalTransaction.countDocuments({})).toBe(19 - 12);
+  });
+
+  it('stays below a block that is not stored, and reads on when the history is filled in', async () => {
+    // a backfill under way: the head is stored (the listener), the history only up to block 24
+    await Block.deleteMany({ number: { $gte: 25, $lte: 60 } });
+    const late = await Transaction.find({ blockNumber: { $gte: 25, $lte: 60 } }).lean();
+    await Transaction.deleteMany({ blockNumber: { $gte: 25, $lte: 60 } });
+    expect(late.length).toBeGreaterThan(0);
+
+    const source = new FakeTraceSource();
+    const options = { confirmations: CONFIRMATIONS };
+    const before = await indexToConfirmedHead(source, options);
+    expect(before.lastScannedBlock).toBe(24);
+    expect(await InternalTransaction.countDocuments({ blockNumber: { $gt: 24 } })).toBe(0);
+    // waiting: nothing is recorded as done past the hole
+    expect((await indexToConfirmedHead(source, options)).ranges).toBe(0);
+    expect((await loadRangeScan('internal-transactions')).lastScannedBlock).toBe(24);
+
+    // the backfill arrives: transactions first, then their blocks (the order the sync writes in)
+    await Transaction.collection.insertMany(late);
+    await storeBlocks(25, 60);
+    const after = await indexToConfirmedHead(source, options);
+    expect(after.lastScannedBlock).toBe(HEAD - CONFIRMATIONS - 1);
+    expect(await InternalTransaction.countDocuments({})).toBe(19);
+  });
+
+  it('starts at the block this explorer keeps its history from', async () => {
+    // history kept from block 45 on: the blocks below are never stored
+    await Block.deleteMany({ number: { $lt: 45 } });
+    const source = new FakeTraceSource();
+    expect((await indexToConfirmedHead(source, { confirmations: CONFIRMATIONS })).ranges).toBe(0);
+    const result = await indexToConfirmedHead(source, {
+      confirmations: CONFIRMATIONS,
+      firstBlock: 45,
+    });
+    expect(result.lastScannedBlock).toBe(HEAD - CONFIRMATIONS - 1);
+    expect(await InternalTransaction.countDocuments({ blockNumber: { $lt: 45 } })).toBe(0);
+    expect(await InternalTransaction.countDocuments({ blockNumber: { $gte: 45 } })).toBeGreaterThan(
+      0
+    );
+  });
+});
+
+describe('storedRange and firstMissingBlock (lib/sync/range-scan.ts)', () => {
+  const store = (...numbers: number[]) =>
+    Block.collection.insertMany(numbers.map((number) => ({ number, hash: `0xb${number}` })));
+  const run = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+  it('is the whole range when every block of it is stored', async () => {
+    await store(...run(0, 50));
+    expect(await storedRange(0, 50)).toEqual({ from: 0, to: 50 });
+    expect(await storedRange(10, 20)).toEqual({ from: 10, to: 20 });
+    expect(await firstMissingBlock(0, 50)).toBeNull();
+  });
+
+  it('ends before the first block that is not stored', async () => {
+    await store(...run(0, 9), ...run(11, 30), 40);
+    expect(await storedRange(0, 40)).toEqual({ from: 0, to: 9 });
+    expect(await storedRange(11, 40)).toEqual({ from: 11, to: 30 });
+    expect(await firstMissingBlock(0, 40)).toBe(10);
+    expect(await firstMissingBlock(11, 40)).toBe(31);
+    expect(await firstMissingBlock(0, 9)).toBeNull();
+  });
+
+  it('is nothing while the first block of the range is not stored', async () => {
+    await store(0, 40);
+    expect(await storedRange(1, 37)).toBeNull();
+    expect(await storedRange(41, 45)).toBeNull();
+    expect(await storedRange(5, 4)).toBeNull();
+    expect(await firstMissingBlock(0, 40)).toBe(1);
+    expect(await firstMissingBlock(41, 45)).toBe(41);
+    expect(await firstMissingBlock(5, 4)).toBeNull();
+  });
+
+  it('finds the first hole of a long chain', async () => {
+    await store(...run(0, 4999).filter((number) => number !== 3210 && number !== 4000));
+    expect(await firstMissingBlock(0, 4999)).toBe(3210);
+    expect(await storedRange(3000, 4999)).toEqual({ from: 3000, to: 3209 });
   });
 });
 

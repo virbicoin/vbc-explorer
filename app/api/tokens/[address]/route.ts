@@ -39,6 +39,7 @@ import { formatTokenAmount } from '@/lib/utils/format';
 import { getSecurityHeaders, sanitizeAddress, validatePagination } from '@/lib/security';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
 import { rejectDeepPagination } from '@/lib/security/pagination';
+import { compareNftTokenIds, parseNftTokenId } from '@/lib/sync/token-transfers';
 
 /** NFT items per page (the collection page shows a grid of twelve). */
 const MAX_NFT_ITEMS = 12;
@@ -333,7 +334,7 @@ async function tokenDetail(
     ...(ownership && {
       nftItems: [...ownership]
         .map(([tokenId, owner]) => ({ tokenId, owner }))
-        .sort((a, b) => b.tokenId - a.tokenId)
+        .sort((a, b) => compareNftTokenIds(b.tokenId, a.tokenId))
         .slice((nftsPage.page - 1) * nftsPage.limit, nftsPage.page * nftsPage.limit),
     }),
     pagination: {
@@ -346,11 +347,12 @@ async function tokenDetail(
 
 /** One NFT: metadata from tokenURI, the receiver of its last transfer as holder, its history. */
 async function nftItem(address: string, tokenId: string) {
-  if (!/^\d{1,78}$/.test(tokenId)) return fail('Invalid tokenId format', 400);
-  const id = Number(tokenId);
+  const id = parseNftTokenId(tokenId);
+  if (id === null) return fail('Invalid tokenId format', 400);
   const db = requireDb();
-  // VRC-721 ids are stored as numbers, VRC-1155 ids as decimal strings
-  const ids: Array<string | number> = Number.isSafeInteger(id) ? [tokenId, id] : [tokenId];
+  // VRC-721 ids are stored as numbers (decimal strings above 2^53 − 1), VRC-1155 ids as
+  // decimal strings
+  const ids: Array<string | number> = typeof id === 'number' ? [tokenId, id] : [tokenId];
   const [transfers, token, contract, creation, fetched] = await Promise.all([
     db
       .collection<Plain<ITokenTransfer>>('tokentransfers')
@@ -360,20 +362,18 @@ async function nftItem(address: string, tokenId: string) {
     Token.findOne({ address }).lean() as Promise<Plain<IToken> | null>,
     Contract.findOne({ address }).select('verified').lean() as Promise<Plain<IContract> | null>,
     findCreation(address),
-    Number.isSafeInteger(id)
-      ? fetchNftMetadata(address, id, {
-          isNftContract,
-          readTokenUri,
-          ipfsGateway: readConfig().images?.ipfsGateway,
-        })
-      : { metadata: null, tokenURI: null },
+    fetchNftMetadata(address, id, {
+      isNftContract,
+      readTokenUri,
+      ipfsGateway: readConfig().images?.ipfsGateway,
+    }),
   ]);
   // no transfer stored and the contract knows no such id: there is no such token
   if (transfers.length === 0 && !fetched.tokenURI) return fail('Token not found', 404);
 
   const last = transfers.at(-1);
   return NextResponse.json({
-    tokenId: Number.isSafeInteger(id) ? id : tokenId,
+    tokenId: id,
     address,
     metadata: {
       // the document behind tokenURI, or a placeholder when it could not be read

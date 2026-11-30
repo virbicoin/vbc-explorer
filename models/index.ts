@@ -142,6 +142,10 @@ export interface IToken extends Document {
   /** Hidden from lists (see lib/security/display-name.ts). */
   hidden?: boolean;
   hiddenReason?: string | null;
+  /** The last block whose Transfer events are stored (tools/tokens.ts). */
+  transfersScannedTo?: number;
+  /** Reorganisations that removed transfers of the token since its holders were computed. */
+  reorgedTransfers?: number;
 }
 
 /** Token balance per holder (collection `tokenholders`). */
@@ -154,9 +158,11 @@ export interface ITokenHolder extends Document {
 }
 
 /**
- * ERC-20 / NFT Transfer event (collection `tokentransfers`, written by tools/tokens.ts).
- * `tokenId` is only set for NFT transfers, `logIndex` for VRC-20 and VRC-1155 transfers
- * (one document per event); `timestamp` is a Date.
+ * ERC-20 / NFT Transfer event (collection `tokentransfers`, written by tools/tokens.ts): one
+ * document per event, keyed by transaction hash and `logIndex` (lib/sync/token-transfers.ts).
+ * `tokenId` is only set for NFT transfers; `timestamp` is a Date. A VRC-721 id is a number
+ * while it is exact as one and a decimal string above 2^53 − 1 (nftTokenId()); documents with
+ * such an id are read and filtered through the driver, like the VRC-1155 ones below.
  *
  * VRC-1155 transfers (lib/sync/erc1155.ts) carry `tokenType: 'VRC-1155'`, one document
  * per token id of a TransferSingle / TransferBatch event (`batchIndex`), the amount in
@@ -170,7 +176,7 @@ export interface ITokenTransfer extends Document {
   to: string;
   value: string;
   tokenId?: number | string;
-  /** Position of the event in its block; absent on VRC-721 documents and on VRC-20 documents stored before 2026-11. */
+  /** Position of the event in its block; absent on documents stored before it was kept (VRC-20: 2026-11, VRC-721: 2026-12). */
   logIndex?: number;
   blockNumber: number;
   timestamp: Date;
@@ -414,8 +420,11 @@ const TokenSchema = new Schema(
     factoryVerified: Boolean, // true: factory vouched; false: audit found no factory; unset: never checked
     hidden: { type: Boolean, default: false },
     hiddenReason: { type: String, default: null },
-    // VRC-20 / LP: the last block whose Transfer events are stored (tools/tokens.ts reads on from there)
+    // The last block whose Transfer events are stored (tools/tokens.ts reads on from there)
     transfersScannedTo: Number,
+    // Bumped by replaceBlock() when a reorganisation removes transfers of the token; the jobs
+    // that own its holders (tools/tokens.ts, lib/sync/erc1155.ts) compute them again and set 0
+    reorgedTransfers: Number,
   },
   { collection: 'tokens' }
 );
@@ -440,10 +449,11 @@ const TokenTransferSchema = new Schema(
     from: { type: String, lowercase: true },
     to: { type: String, lowercase: true },
     value: String,
-    // NFT only. VRC-721 documents hold a number; VRC-1155 documents a decimal string, written
-    // and queried through the driver (lib/sync/erc1155.ts) so this cast never applies to them.
+    // NFT only. VRC-721 documents hold a number (a decimal string above 2^53 − 1); VRC-1155
+    // documents a decimal string. Strings are written and queried through the driver
+    // (lib/sync/token-transfers.ts, erc1155.ts) so this cast never applies to them.
     tokenId: Number,
-    logIndex: Number, // VRC-20 / VRC-1155: position of the event in its block (lib/sync/token-transfers.ts, erc1155.ts)
+    logIndex: Number, // position of the event in its block (lib/sync/token-transfers.ts, erc1155.ts)
     blockNumber: Number,
     timestamp: Date,
     tokenType: String, // 'VRC-1155' on VRC-1155 transfers only
@@ -612,8 +622,8 @@ DexSwapSchema.index({ pair: 1, blockNumber: -1 });
 DexSwapSchema.index({ timestamp: -1 });
 
 // tokentransfers: per-token history/first transfer (token API, NFT ownership),
-// per-address history (address API, CSV export), transfers of a transaction (tx API),
-// NFT sync upsert key (tools/tokens.ts: tokenAddress + tokenId + blockNumber + to).
+// per-address history (address API, CSV export), transfers of a transaction (tx API and the
+// writers' key, transaction hash + log index), the transfers of one NFT (token + id).
 TokenTransferSchema.index({ tokenAddress: 1, timestamp: -1 });
 TokenTransferSchema.index({ from: 1, timestamp: -1 });
 TokenTransferSchema.index({ to: 1, timestamp: -1 });

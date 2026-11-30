@@ -28,6 +28,7 @@ import {
   type ContractCreation,
   type TransactionDoc,
 } from '../lib/sync';
+import { firstMissingBlock, rewindRangeScans } from '../lib/sync/range-scan';
 import { getClient, getProviderUrl } from '../lib/web3/provider';
 
 // Initialize database connection
@@ -537,10 +538,18 @@ const syncChain = async function (startBlock?: number, endBlock?: number): Promi
         }
       }
 
-      // Upsert blocks (by number) and transactions (by hash)
+      // Upsert transactions (by hash), then blocks (by number). The blocks go in last: a stored
+      // block says that its transactions are stored, and the next run skips the blocks it finds.
+      // Written first, a failed transaction write left them without transactions for good.
       try {
-        await upsertBlocks(blocksToInsert);
         await upsertTransactions(transactionsToInsert);
+        await upsertBlocks(blocksToInsert);
+        // The range indexers stay below blocks that are not stored, so this is above them. If
+        // one is past these heights after all (an older version let it, or this is a range synced
+        // by hand below what was stored), it reads them again.
+        if (blocksToInsert.length > 0) {
+          await rewindRangeScans(Math.min(...blocksToInsert.map((block) => block.number)));
+        }
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         console.log(`❌ Database error: ${errorMessage}`);
@@ -574,6 +583,27 @@ const syncChain = async function (startBlock?: number, endBlock?: number): Promi
 };
 
 /**
+ * syncChain() until every block of from..to is stored. A pass leaves out the blocks the node did
+ * not serve and the batches whose write failed; the jobs that read the stored chain (logs,
+ * internal transactions, the richlist) wait below the first of them, so they are asked for again
+ * here instead of at the next start.
+ */
+const fillHistory = async (from: number, to: number): Promise<void> => {
+  let pause = 60_000;
+  for (;;) {
+    await syncChain(from, to);
+    const missing = await firstMissingBlock(from, to);
+    if (missing === null) return;
+    pause = missing === from ? Math.min(pause * 2, 600_000) : 60_000;
+    console.log(
+      `⏳ Block ${missing} is not stored after this pass; trying again in ${pause / 1000} s`
+    );
+    await new Promise((resolve) => setTimeout(resolve, pause));
+    from = missing;
+  }
+};
+
+/**
  * Check database and prepare sync
  */
 const prepareSync = async (): Promise<void> => {
@@ -583,24 +613,37 @@ const prepareSync = async (): Promise<void> => {
       .sort({ number: -1 })
       .maxTimeMS(60000);
 
+    const nodeLatestBlock = toNumber(await getClient().getBlockNumber());
     if (latestBlockDoc) {
       const dbLatestBlock = latestBlockDoc.number;
-      const nodeLatestBlockBigInt = await getClient().getBlockNumber();
-      const nodeLatestBlock = toNumber(nodeLatestBlockBigInt);
 
       console.log(`📊 Database latest block: ${dbLatestBlock}`);
       console.log(`📊 Node latest block: ${nodeLatestBlock}`);
 
-      if (nodeLatestBlock > dbLatestBlock) {
-        console.log(`📚 Syncing missing blocks: ${dbLatestBlock + 1} to ${nodeLatestBlock}`);
-        await syncChain(dbLatestBlock + 1, nodeLatestBlock);
+      // The stored head says nothing about the heights below it. With `syncAll` off there is no
+      // pass over the whole range first, and the listener stores the head while the history is
+      // still being filled in: a backfill that was interrupted then leaves a hole under the head
+      // (this used to continue above the head and never came back for it). With `syncAll` on,
+      // what that pass could not store is picked up here.
+      const hole = await firstMissingBlock(config.startBlock, dbLatestBlock);
+      const from = hole ?? dbLatestBlock + 1;
+      if (from <= nodeLatestBlock) {
+        console.log(
+          hole === null
+            ? `📚 Syncing missing blocks: ${from} to ${nodeLatestBlock}`
+            : `📚 Block ${hole} is not stored: filling in the history from there to ${nodeLatestBlock}`
+        );
+        await fillHistory(from, nodeLatestBlock);
       } else {
         console.log('✅ Database is up to date');
       }
     } else {
       console.log('📚 No blocks found in database, starting initial sync...');
       // Use config values for initial sync
-      await syncChain(config.startBlock, config.endBlock || undefined);
+      await fillHistory(
+        config.startBlock,
+        config.endBlock ? Math.min(config.endBlock, nodeLatestBlock) : nodeLatestBlock
+      );
     }
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);

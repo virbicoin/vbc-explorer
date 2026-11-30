@@ -149,6 +149,106 @@ export async function loadSkipped(scanType: RangeScanType): Promise<Set<string>>
   return new Set((doc?.skipped ?? []).map((entry) => entry.transactionHash));
 }
 
+/**
+ * The part of [from, wanted] whose blocks are all stored, starting at `from`: an indexer of stored
+ * data may cover it. Null while `from` itself is not stored.
+ *
+ * The highest stored block says nothing about the heights below it: with `syncAll` off the
+ * listener stores the head while the history is still being filled in, and any bulk pass leaves
+ * out the blocks the node did not serve. The indexers went by the highest block, recorded ranges
+ * as done whose blocks and transactions arrived later, and never read them: no logs and no
+ * internal transactions for what was added afterwards.
+ */
+export async function storedRange(
+  from: number,
+  wanted: number
+): Promise<{ from: number; to: number } | null> {
+  if (wanted < from) return null;
+  const within = { number: { $gte: from, $lte: wanted } };
+  const stored = await Block.countDocuments(within);
+  if (stored === wanted - from + 1) return { from, to: wanted };
+  if (stored === 0) return null;
+  // some are missing: stop before the first of them
+  let next = from;
+  const numbers = Block.find(within)
+    .select({ number: 1, _id: 0 })
+    .sort({ number: 1 })
+    .lean()
+    .cursor();
+  try {
+    for await (const block of numbers) {
+      if ((block as { number: number }).number !== next) break;
+      next++;
+    }
+  } finally {
+    await numbers.close();
+  }
+  return next === from ? null : { from, to: next - 1 };
+}
+
+/** The lowest height of [from, to] that is not stored (null: all of them are). */
+export async function firstMissingBlock(from: number, to: number): Promise<number | null> {
+  if (to < from) return null;
+  const stored = (a: number, b: number) => Block.countDocuments({ number: { $gte: a, $lte: b } });
+  if ((await stored(from, to)) === to - from + 1) return null;
+  let low = from;
+  let high = to; // the first missing height is in [low, high]
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if ((await stored(low, middle)) === middle - low + 1) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/** Since when each indexer has been waiting for the same block, and when that was last logged. */
+const waiting = new Map<RangeScanType, { height: number; since: number; logged: number }>();
+const WAIT_BEFORE_WARNING_MS = 10 * 60_000;
+
+/**
+ * The next range of a range indexer: from its marker towards the confirmed head (stored head −
+ * `confirmations` − 1), at most `rangeBlocks` long and never past a block that is not stored
+ * (storedRange). Null when there is nothing to do now. `firstBlock` is where this explorer's
+ * history starts (config.json `startBlock`).
+ */
+export async function nextStoredRange(
+  scanType: RangeScanType,
+  state: RangeScanState,
+  head: number,
+  options: { confirmations: number; rangeBlocks: number; firstBlock?: number }
+): Promise<{ from: number; to: number } | null> {
+  const confirmedHead = head - options.confirmations - 1;
+  const from = Math.max(state.lastScannedBlock + 1, options.firstBlock ?? 0);
+  if (from > confirmedHead) {
+    waiting.delete(scanType);
+    return null;
+  }
+  const range = await storedRange(from, Math.min(from + options.rangeBlocks - 1, confirmedHead));
+  if (range) {
+    waiting.delete(scanType);
+    return range;
+  }
+  // The sync fills the block in (a backfill under way, or the next start of the sync job).
+  // Say so when it takes long: nothing above this height is indexed until then.
+  const now = Date.now();
+  const entry = waiting.get(scanType);
+  if (!entry || entry.height !== from) {
+    waiting.set(scanType, { height: from, since: now, logged: 0 });
+  } else if (
+    now - entry.since >= WAIT_BEFORE_WARNING_MS &&
+    now - entry.logged >= WAIT_BEFORE_WARNING_MS
+  ) {
+    entry.logged = now;
+    logger.warn('Range scan: waiting for a block that is not stored', {
+      scanType,
+      block: from,
+      storedHead: head,
+      minutes: Math.round((now - entry.since) / 60_000),
+    });
+  }
+  return null;
+}
+
 /** Remember a transaction that was given up on (newest 100 are kept). */
 export async function recordSkipped(
   scanType: RangeScanType,

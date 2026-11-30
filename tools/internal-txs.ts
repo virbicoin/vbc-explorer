@@ -40,6 +40,7 @@ import {
 import {
   claimRange,
   completeRange,
+  nextStoredRange,
   loadRangeScan,
   loadSkipped,
   recordSkipped,
@@ -68,6 +69,8 @@ export interface IndexToHeadResult {
 
 export interface IndexToHeadOptions {
   confirmations: number;
+  /** Where this explorer's history starts (config.json `startBlock`). */
+  firstBlock?: number;
   concurrency?: number;
   /** Failed attempts per transaction hash, kept across runs by the caller. */
   attempts?: Map<string, number>;
@@ -84,7 +87,8 @@ export interface IndexToHeadOptions {
 
 /**
  * Index every stored transaction up to the confirmed head
- * (stored head − confirmations − 1). Connection errors are thrown.
+ * (stored head − confirmations − 1), and not past a block that is not stored yet (a backfill
+ * under way). Connection errors are thrown.
  */
 export async function indexToConfirmedHead(
   source: TraceSource,
@@ -107,11 +111,13 @@ export async function indexToConfirmedHead(
     const state = await loadRangeScan(SCAN);
     total.lastScannedBlock = state.lastScannedBlock;
     if (head === null) break;
-    const confirmedHead = head - options.confirmations - 1;
-    if (state.lastScannedBlock >= confirmedHead) break;
-
-    const from = state.lastScannedBlock + 1;
-    const to = Math.min(from + RANGE_BLOCKS - 1, confirmedHead);
+    const range = await nextStoredRange(SCAN, state, head, {
+      confirmations: options.confirmations,
+      rangeBlocks: RANGE_BLOCKS,
+      firstBlock: options.firstBlock,
+    });
+    if (!range) break;
+    const { from, to } = range;
     if (!(await claimRange(SCAN, state, to))) continue; // the marker moved: read it again
 
     const result = await indexInternalTransactions(source, from, to, {
@@ -266,6 +272,7 @@ Internal transaction indexer
         const started = Date.now();
         const result = await indexToConfirmedHead(source, {
           confirmations,
+          firstBlock: config.startBlock,
           concurrency,
           attempts,
           onContractCreated,

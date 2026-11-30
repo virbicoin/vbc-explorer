@@ -35,6 +35,7 @@ import {
   confirmations,
 } from './shared';
 import { getRewardSchedule } from '@/lib/config';
+import { compareNftTokenIds } from '@/lib/sync/token-transfers';
 import { minerRewardWei, transactionFeesWei } from '@/lib/reward-schedule';
 
 /** Paging, order and block range shared by the list actions. */
@@ -580,7 +581,7 @@ export async function getAddressNftInventory(
     const { items } = await getNftOwnershipFromDb(requireDb(), contractaddress);
     const owned = items
       .filter((item) => item.owner === address)
-      .sort((a, b) => a.tokenId - b.tokenId)
+      .sort((a, b) => compareNftTokenIds(a.tokenId, b.tokenId))
       .map((item) => ({ TokenAddress: contractaddress, TokenId: String(item.tokenId) }));
     const page = pageOf(owned, paging);
     return page.length > 0 ? successResponse(page) : emptyListResponse('No tokens found');

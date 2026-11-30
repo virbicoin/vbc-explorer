@@ -16,6 +16,7 @@ import {
   PhotoIcon,
 } from '@heroicons/react/24/outline';
 import { isMintAddress, isBurnAddress } from '../../../lib/address/transfer-classification';
+import { compareNftTokenIds } from '@/lib/sync/token-transfers';
 
 interface TokenData {
   token: {
@@ -637,7 +638,7 @@ export default function TokenDetailPage({ params }: { params: Promise<{ address:
         const transfersList = isNFT
           ? (tokenData?.transfers || [])
               .filter((tx) => tx.tokenId !== undefined)
-              .sort((a, b) => Number(b.tokenId) - Number(a.tokenId))
+              .sort((a, b) => compareNftTokenIds(b.tokenId ?? 0, a.tokenId ?? 0))
           : tokenData?.transfers || [];
 
         return (

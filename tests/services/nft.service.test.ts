@@ -13,7 +13,7 @@ const ALICE = '0xAAAa000000000000000000000000000000000001';
 const BOB = '0xBBBb000000000000000000000000000000000002';
 
 function transfer(
-  partial: Partial<TokenTransfer> & { tokenId: number; to: string }
+  partial: Partial<TokenTransfer> & { tokenId: number | string; to: string }
 ): TokenTransfer {
   return {
     from: ZERO_ADDR,
@@ -78,6 +78,43 @@ describe('calculateNftOwnership', () => {
     ]);
     expect(result.totalSupply).toBe(1);
     expect(result.ownership.get(5)).toBe(BOB.toLowerCase());
+  });
+});
+
+describe('token ids beyond what a number holds exactly', () => {
+  const first = 2n ** 53n;
+
+  it('keeps 2^53 and 2^53 + 1 apart: two tokens, two owners', () => {
+    const result = calculateNftOwnership([
+      transfer({ tokenId: String(first), to: ALICE }),
+      transfer({ tokenId: String(first + 1n), to: BOB }),
+    ]);
+    expect(result.totalSupply).toBe(2);
+    expect(result.ownership.get(String(first))).toBe(ALICE.toLowerCase());
+    expect(result.ownership.get(String(first + 1n))).toBe(BOB.toLowerCase());
+  });
+
+  it('takes an id the same whether it is stored as a number or as its decimal string', () => {
+    const result = calculateNftOwnership([
+      transfer({ tokenId: 5, to: ALICE }),
+      transfer({ tokenId: '5', to: BOB }),
+    ]);
+    expect(result.totalSupply).toBe(1);
+    expect(result.items).toEqual([{ tokenId: 5, owner: BOB.toLowerCase() }]);
+  });
+
+  it('orders the items by value, highest first, numbers and decimal strings mixed', () => {
+    const huge = (2n ** 200n).toString();
+    const result = calculateNftOwnership([
+      transfer({ tokenId: 9, to: ALICE }),
+      transfer({ tokenId: huge, to: ALICE }),
+      transfer({ tokenId: String(first), to: BOB }),
+      transfer({ tokenId: 10, to: BOB }),
+    ]);
+    expect(result.items.map((item) => item.tokenId)).toEqual([huge, String(first), 10, 9]);
+    const { holderTokens } = groupTokensByHolder(result.ownership);
+    expect(holderTokens.get(ALICE.toLowerCase())).toEqual([9, huge]);
+    expect(holderTokens.get(BOB.toLowerCase())).toEqual([10, String(first)]);
   });
 });
 

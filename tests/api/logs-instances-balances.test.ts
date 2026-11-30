@@ -225,6 +225,44 @@ describe('log indexer', () => {
     >;
     expect(rewound.lastScannedBlock).toBe(5);
   });
+
+  it('does not record a range as done whose blocks a backfill has yet to store', async () => {
+    // the listener has stored the head (blocks 20-29), the history is filled in up to block 3
+    const late = await Transaction.find({ blockNumber: { $gte: 4, $lte: 19 } }).lean();
+    await Transaction.deleteMany({ blockNumber: { $gte: 4, $lte: 19 } });
+    await Block.deleteMany({ number: { $gte: 4, $lte: 19 } });
+    const receipts = new Map<string, RawReceipt | null>([
+      [txHash(1), receipt(1, 2, [[CONTRACT, [TOPIC]]])],
+      [txHash(2), receipt(2, 4, [[CONTRACT, [TOPIC]]])],
+      [txHash(3), receipt(3, 6, [[OTHER, [TOPIC]]])],
+      [txHash(4), receipt(4, 6, [])],
+    ]);
+    const marker = async () =>
+      ((await ScanProgress.findOne({ scanType: 'logs' }).lean()) as { lastScannedBlock: number })
+        .lastScannedBlock;
+
+    await indexLogsToConfirmedHead(source(receipts), { confirmations: 12 });
+    // not 16 (stored head 29 − 12 − 1): the blocks from 4 on are not there yet
+    expect(await marker()).toBe(3);
+    expect(await Log.countDocuments({})).toBe(1);
+
+    // the backfill reaches block 10: transactions first, then their blocks
+    await Transaction.collection.insertMany(late.filter((tx) => tx.blockNumber <= 10));
+    await Block.collection.insertMany(
+      Array.from({ length: 7 }, (_, i) => ({ number: 4 + i, hash: blockHash(4 + i) }))
+    );
+    await indexLogsToConfirmedHead(source(receipts), { confirmations: 12 });
+    expect(await marker()).toBe(10);
+    expect(await Log.countDocuments({ transactionHash: txHash(2) })).toBe(1);
+    expect(await Log.countDocuments({ transactionHash: txHash(3) })).toBe(1);
+
+    // and the rest: the indexer reaches the confirmed head
+    await Block.collection.insertMany(
+      Array.from({ length: 9 }, (_, i) => ({ number: 11 + i, hash: blockHash(11 + i) }))
+    );
+    await indexLogsToConfirmedHead(source(receipts), { confirmations: 12 });
+    expect(await marker()).toBe(16);
+  });
 });
 
 describe('logs of an address', () => {

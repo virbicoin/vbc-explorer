@@ -47,8 +47,11 @@ import { resolveSyncSettings } from '../lib/sync/reorg';
 import {
   TRANSFER_TOPIC,
   erc20TransferFromLog,
+  legacyNftTransferFilter,
+  nftTransferFromLog,
   storeErc20Transfers,
   type Erc20TransferDoc,
+  type NftTransferDoc,
   type TransferLog,
 } from '../lib/sync/token-transfers';
 import { callContract, getClient } from '../lib/web3/provider';
@@ -119,22 +122,7 @@ async function confirmedStoredHead(): Promise<number> {
 // Transfers, holders and supply of the known tokens
 // ---------------------------------------------------------------------------
 
-type TransferDoc = Erc20TransferDoc | ReturnType<typeof nftTransferFromLog>;
-
-/** A VRC-721 Transfer event: sender, recipient and token id are the three indexed topics. */
-function nftTransferFromLog(log: TransferLog, address: string, blockTimestamp: number) {
-  const topics = (log.topics ?? []) as string[];
-  return {
-    transactionHash: log.transactionHash as string,
-    blockNumber: Number(log.blockNumber),
-    from: `0x${topics[1].slice(26)}`.toLowerCase(),
-    to: `0x${topics[2].slice(26)}`.toLowerCase(),
-    value: '1',
-    tokenAddress: address,
-    timestamp: new Date(blockTimestamp * 1000),
-    tokenId: Number(BigInt(topics[3] || (log.data as string))),
-  };
-}
+type TransferDoc = Erc20TransferDoc | NftTransferDoc;
 
 /**
  * The Transfer events of a token in the blocks from..to (one eth_getLogs call), with the time of
@@ -170,12 +158,13 @@ async function readTransfers(
     const timeOf = new Map(blocks.map((block) => [block.number, block.timestamp]));
     if (timeOf.size < heights.length) return null;
     const time = (log: TransferLog) => Number(timeOf.get(Number(log.blockNumber)));
-    return kind === 'nft'
-      ? logs.map((log) => nftTransferFromLog(log, address, time(log)))
-      : logs
-          // null: not a VRC-20 transfer (fewer than three topics)
-          .map((log) => erc20TransferFromLog(log, address, time(log)))
-          .filter((transfer) => transfer !== null);
+    const fromLog = kind === 'nft' ? nftTransferFromLog : erc20TransferFromLog;
+    return (
+      logs
+        // null: not a transfer of this kind (fewer than three topics)
+        .map((log) => fromLog(log, address, time(log)))
+        .filter((transfer) => transfer !== null)
+    );
   } catch (error) {
     console.error(`❌ Error reading the transfers of ${LABEL[kind]} token ${address}:`, error);
     return null;
@@ -184,52 +173,56 @@ async function readTransfers(
 
 /**
  * Reads the Transfer events of a token after its marker (`transfersScannedTo`) up to `toBlock`
- * and, when there are new ones, recomputes its holders and supply from every stored transfer.
+ * and recomputes its holders and supply from every stored transfer when there are new ones, or
+ * when a reorganisation removed some (`reorgedTransfers`, set by replaceBlock()).
  */
 async function updateToken(tokenAddress: string, kind: Kind, toBlock: number): Promise<void> {
   const address = tokenAddress.toLowerCase();
   try {
-    const token = (await Token.findOne({ address }).select('transfersScannedTo').lean()) as {
-      transfersScannedTo?: number;
-    } | null;
-    const fromBlock = (token?.transfersScannedTo ?? -1) + 1;
-    if (fromBlock > toBlock) return;
+    const token = (await Token.findOne({ address })
+      .select('transfersScannedTo reorgedTransfers')
+      .lean()) as { transfersScannedTo?: number; reorgedTransfers?: number } | null;
+    const marker = token?.transfersScannedTo;
+    const reorged = token?.reorgedTransfers ?? 0;
+    const collection = requireDb().collection('tokentransfers');
+    let fromBlock = (marker ?? -1) + 1;
+    // VRC-721 transfers stored before the log index was kept (two transfers of an id to the same
+    // recipient in one block were one document): the whole history is read once more
+    if (kind === 'nft' && fromBlock > 0) {
+      if (await collection.findOne(legacyNftTransferFilter(address), { projection: { _id: 1 } })) {
+        fromBlock = 0;
+      }
+    }
+    if (fromBlock > toBlock && reorged === 0) return;
     const transfers = await readTransfers(address, kind, fromBlock, toBlock);
     if (!transfers) {
       console.warn(`⚠️ Transfers of ${LABEL[kind]} token ${address} not read; trying again later`);
       return;
     }
     if (transfers.length > 0) {
-      const collection = requireDb().collection('tokentransfers');
-      if (kind === 'fungible') {
-        // from block 0 the list is the whole history: documents stored without a log index go
-        await storeErc20Transfers(collection, address, transfers as Erc20TransferDoc[], {
-          complete: fromBlock === 0,
-        });
-      } else {
-        const nftTransfers = transfers as Array<ReturnType<typeof nftTransferFromLog>>;
-        for (let i = 0; i < nftTransfers.length; i += 200) {
-          await collection.bulkWrite(
-            nftTransfers.slice(i, i + 200).map((transfer) => ({
-              updateOne: {
-                // mint, burn and transfer of one token id in one block differ by `to`
-                filter: {
-                  tokenAddress: transfer.tokenAddress,
-                  tokenId: transfer.tokenId,
-                  blockNumber: transfer.blockNumber,
-                  to: transfer.to,
-                },
-                update: { $set: transfer },
-                upsert: true,
-              },
-            }))
-          );
-        }
-      }
-      await recomputeHolders(address, kind);
+      // from block 0 the list is the whole history: documents stored without a log index go
+      await storeErc20Transfers(collection, address, transfers, {
+        complete: fromBlock === 0,
+        nft: kind === 'nft',
+      });
     }
+    if (transfers.length > 0 || reorged > 0) await recomputeHolders(address, kind);
     if (kind === 'fungible') await storeSupply(address);
-    await Token.updateOne({ address }, { $set: { transfersScannedTo: toBlock } });
+    // Only when no reorganisation touched the token meanwhile: replaceBlock() rewinds the marker
+    // and counts the transfers it removed, and writing over that would skip the heights again.
+    const moved = await Token.updateOne(
+      {
+        address,
+        transfersScannedTo: marker ?? null,
+        reorgedTransfers: reorged === 0 ? { $in: [null, 0] } : reorged,
+      },
+      { $set: { transfersScannedTo: Math.max(toBlock, marker ?? -1), reorgedTransfers: 0 } }
+    );
+    if (moved.matchedCount === 0) {
+      console.log(
+        `↻ ${LABEL[kind]} ${address}: a reorganisation touched it meanwhile; read again next round`
+      );
+    }
   } catch (error) {
     console.error(`❌ Error updating ${LABEL[kind]} token ${address}:`, error);
   }
@@ -261,14 +254,17 @@ async function recomputeHolders(address: string, kind: Kind): Promise<void> {
   const stored = db.collection('tokentransfers');
   const transfers = await (
     kind === 'nft'
-      ? stored.find({ tokenAddress: address, tokenId: { $exists: true } }).sort({ blockNumber: 1 })
+      ? // in the order of the events: the block, then the position in it
+        stored
+          .find({ tokenAddress: address, tokenId: { $exists: true } })
+          .sort({ blockNumber: 1, logIndex: 1 })
       : stored.find({
           tokenAddress: address,
           tokenId: { $exists: false },
           logIndex: { $exists: true },
         })
   )
-    .project<{ from: string; to: string; value?: string; tokenId?: number }>({
+    .project<{ from: string; to: string; value?: string; tokenId?: number | string }>({
       from: 1,
       to: 1,
       value: 1,
@@ -619,7 +615,10 @@ async function syncErc1155(): Promise<void> {
   try {
     const { confirmations } = resolveSyncSettings(loadConfig().sync);
     erc1155Node ??= createErc1155Node();
-    const result = await syncErc1155ToConfirmedHead(erc1155Node, { confirmations });
+    const result = await syncErc1155ToConfirmedHead(erc1155Node, {
+      confirmations,
+      firstBlock: loadConfig().startBlock,
+    });
     if (result.ranges > 0) {
       console.log(
         `🧩 VRC-1155: ${result.transfers} transfer(s) in ${result.ranges} range(s), up to block ${result.lastScannedBlock}` +

@@ -28,6 +28,8 @@ import {
   Transaction,
 } from '../models/index';
 import { getClient, getCode } from '../lib/web3/provider';
+import { readConfig } from '../lib/config';
+import { storedRange } from '../lib/sync/range-scan';
 
 const SCAN = 'richlist';
 /** Stored blocks whose addresses are read at once. */
@@ -108,17 +110,24 @@ async function refreshBalances(addresses: string[], head: number): Promise<numbe
   return stored;
 }
 
-/** One pass: the addresses touched since the marker, up to the stored head. */
+/**
+ * One pass: the addresses touched since the marker, up to the stored head, and not past a block
+ * that is not stored yet (a backfill under way; the addresses of the blocks it adds would be
+ * left out).
+ */
 export async function richlistPass(): Promise<{ from: number; to: number; accounts: number }> {
   const head = await storedHead();
   const marker = (await ScanProgress.findOne({ scanType: SCAN })
     .select('lastScannedBlock')
     .lean()) as { lastScannedBlock?: number } | null;
-  const start = (marker?.lastScannedBlock ?? -1) + 1;
+  const start = Math.max((marker?.lastScannedBlock ?? -1) + 1, readConfig().startBlock || 0);
   let accounts = 0;
+  let done = start - 1;
   const seen = new Set<string>();
-  for (let from = start; from <= head; from += RANGE) {
-    const to = Math.min(from + RANGE - 1, head);
+  for (let from = start; from <= head; from = done + 1) {
+    const range = await storedRange(from, Math.min(from + RANGE - 1, head));
+    if (!range) break;
+    const { to } = range;
     const fresh = (await touchedAddresses(from, to)).filter((address) => !seen.has(address));
     accounts += await refreshBalances(fresh, head);
     if (seen.size > SEEN_LIMIT) seen.clear();
@@ -128,8 +137,9 @@ export async function richlistPass(): Promise<{ from: number; to: number; accoun
       { lastScannedBlock: to, lastUpdateTime: new Date() },
       { upsert: true }
     );
+    done = to;
   }
-  return { from: start, to: head, accounts };
+  return { from: start, to: done, accounts };
 }
 
 async function initDB(): Promise<void> {
