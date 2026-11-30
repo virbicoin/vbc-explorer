@@ -44,7 +44,7 @@ import { Token, TokenHolder, ScanProgress } from '@/models/index';
 import { resetClient } from '@/lib/web3/provider';
 import { POST as registerPost } from '@/app/api/launchpad/register/route';
 import { GET as syncGet, POST as syncPost } from '@/app/api/launchpad/sync/route';
-import { LAUNCHPAD_SYNC_SCAN_TYPE } from '@/lib/launchpad/sync';
+import { LAUNCHPAD_SYNC_SCAN_TYPE, syncLaunchpadTokens } from '@/lib/launchpad/sync';
 
 const V2_TOKEN = '0xaaaa000000000000000000000000000000000001';
 const LEGACY_TOKEN = '0xbbbb000000000000000000000000000000000002';
@@ -347,5 +347,45 @@ describe('/api/launchpad/sync', () => {
     expect(stored.createdBy).toBe(OTHER_CREATOR); // existing attribution is not rewritten by the sync
     expect(stored.factoryVerified).toBe(true);
     expect(stored.factory).toBe(V2_FACTORY);
+  });
+
+  it('stores the logo the token names, also on a token the scan registered first, and follows a change', async () => {
+    const logoOf = async () =>
+      ((await Token.findOne({ address: V2_TOKEN }).lean()) as { logoUrl?: string | null }).logoUrl;
+    // as the token scan writes it: no logo, nothing about the factory
+    await Token.collection.insertOne({
+      address: V2_TOKEN,
+      name: 'Sample Token',
+      symbol: 'SMP',
+      type: 'VRC-20',
+      holders: 1,
+      supply: '1000',
+    });
+    // the token has no logoUrl() of its own: the one the factory recorded at creation
+    expect(await syncLaunchpadTokens()).toMatchObject({ updated: 1 });
+    expect(await logoOf()).toBe('https://explorer.example/img/SMP.svg');
+    expect(await syncLaunchpadTokens()).toMatchObject({ updated: 0, unchanged: 2 });
+
+    // its owner sets another one on the token
+    const token = world.tokens.get(V2_TOKEN);
+    if (!token) throw new Error('fixture token missing');
+    token.ownLogoUrl = 'https://explorer.example/img/NEW.svg';
+    expect(await syncLaunchpadTokens()).toMatchObject({ updated: 1 });
+    expect(await logoOf()).toBe('https://explorer.example/img/NEW.svg');
+
+    // an empty answer means the token names none: the factory's record again
+    token.ownLogoUrl = '';
+    await syncLaunchpadTokens();
+    expect(await logoOf()).toBe('https://explorer.example/img/SMP.svg');
+
+    // a stored logo is kept when neither the token nor the factory names one (a legacy factory)
+    await Token.updateOne(
+      { address: LEGACY_TOKEN },
+      { $set: { logoUrl: 'https://kept.example/old.png' } }
+    );
+    await syncLaunchpadTokens();
+    expect(
+      ((await Token.findOne({ address: LEGACY_TOKEN }).lean()) as { logoUrl?: string }).logoUrl
+    ).toBe('https://kept.example/old.png');
   });
 });

@@ -21,6 +21,7 @@ import { main } from '@/tools/tokens';
 
 const pad = (prefix: string) => `0x${prefix.padEnd(40, '0')}`;
 const ZERO = pad('');
+const DEAD = '0x000000000000000000000000000000000000dead';
 const ALICE = pad('a11ce');
 const BOB = pad('b0b');
 const COIN = pad('c014');
@@ -364,6 +365,53 @@ describe('npm run tokens -- --once', () => {
     ]);
   });
 
+  it("takes a fungible token's supply from its contract, the holders' sum only without an answer", async () => {
+    // like a wrapped coin: deposits mint without a Transfer event
+    chain.set(`${COIN}.totalSupply`, 1_500_000n);
+    await run('--once');
+    expect(await tokenAt(COIN)).toMatchObject({ supply: '1500000', totalSupply: '1500000' });
+    // the percentages are shares of what the holders have
+    expect((await holdersOf(COIN))[0]).toMatchObject({ holderAddress: ALICE, percentage: 74.99 });
+
+    // a round without a new transfer follows the contract too
+    asked = [];
+    chain.set(`${COIN}.totalSupply`, 1_400_000n);
+    await Block.collection.insertOne({
+      number: 41,
+      hash: txHash(900_041),
+      timestamp: GENESIS_TIME + 410,
+    });
+    await run('--once');
+    expect(asked.filter((range) => range.address === COIN)).toEqual([
+      { address: COIN, from: 38, to: 38 },
+    ]);
+    expect((await tokenAt(COIN))?.supply).toBe('1400000');
+
+    // no answer: what the holders have, as of the next transfers
+    chain.delete(`${COIN}.totalSupply`);
+    await storeBlocks(80);
+    logs.push(transferLog(COIN, 16, 70, ALICE, BOB, 1));
+    await run('--once');
+    expect((await tokenAt(COIN))?.supply).toBe('1000000');
+  });
+
+  it('keeps the row of the dead address but does not count it as a holder', async () => {
+    logs.push(transferLog(COIN, 17, 20, ALICE, DEAD, 9), nftLog(27, 21, ALICE, DEAD, 2));
+    await run('--once');
+    expect((await holdersOf(COIN)).map((holder) => holder.holderAddress)).toEqual([
+      ALICE,
+      BOB,
+      DEAD,
+      FACTORY,
+    ]);
+    expect((await tokenAt(COIN))?.holders).toBe(3);
+    // id 2 went to the dead address: Bob alone holds a token of the collection
+    expect((await holdersOf(NFT)).map((holder) => holder.holderAddress).sort()).toEqual(
+      [BOB, DEAD].sort()
+    );
+    expect((await tokenAt(NFT))?.holders).toBe(1);
+  });
+
   it("reads on from each token's marker and drops a holder who sold everything", async () => {
     await run('--once');
     asked = [];
@@ -493,6 +541,43 @@ describe('one-off runs', () => {
     expect(await TokenTransfer.collection.countDocuments({ tokenAddress: NFT })).toBe(0);
     await run('--update-all-vrc721');
     expect(await TokenTransfer.collection.countDocuments({ tokenAddress: NFT })).toBe(5);
+  });
+
+  it('--recompute-holders rebuilds holders, counts and supply from the stored transfers', async () => {
+    const SEEDED = pad('5eed');
+    await run('--once');
+    // a token a Launchpad registration seeded: a holder row and no stored transfer
+    await Token.collection.insertOne({
+      address: SEEDED,
+      type: 'VRC-20',
+      decimals: 18,
+      holders: 1,
+      supply: '500',
+    });
+    await TokenHolder.collection.insertOne({
+      tokenAddress: SEEDED,
+      holderAddress: ALICE,
+      balance: '500',
+      percentage: 100,
+      rank: 1,
+    });
+    // what an older version or a manual edit left behind
+    await TokenHolder.collection.deleteMany({ tokenAddress: COIN });
+    await Token.collection.updateMany(
+      { address: { $in: [COIN, NFT] } },
+      { $set: { holders: 99, supply: '1' } }
+    );
+    chain.set(`${COIN}.totalSupply`, 1_234_567n);
+    asked = [];
+    await run('--recompute-holders');
+    expect(await holdersOf(COIN)).toHaveLength(3);
+    expect(await tokenAt(COIN)).toMatchObject({ holders: 3, supply: '1234567' });
+    expect(await tokenAt(NFT)).toMatchObject({ holders: 2, supply: '3' });
+    // without stored transfers there is nothing to compute from: left as it is
+    expect(await tokenAt(SEEDED)).toMatchObject({ holders: 1, supply: '500' });
+    expect(await holdersOf(SEEDED)).toHaveLength(1);
+    // the node's logs were not read
+    expect(asked).toEqual([]);
   });
 
   it('--rescan looks at the creations again', async () => {

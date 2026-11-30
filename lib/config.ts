@@ -328,6 +328,15 @@ export interface AppConfig {
   sync?: SyncConfig;
   compiler?: CompilerConfig;
   traces?: TracesConfig;
+  /** Icons (and colours) of tokens: see configuredTokenIcon() for the keys */
+  tokenIcons?: Record<string, { icon?: string; color?: string }>;
+  /** What the token list leaves out (`tokens` / `lpPairs`: addresses, `symbols`: any letter case) */
+  blacklist?: {
+    tokens?: Array<{ address: string }>;
+    lpPairs?: Array<{ address: string }>;
+    symbols?: string[];
+    [key: string]: unknown;
+  };
   [key: string]: unknown;
 }
 
@@ -599,6 +608,31 @@ export const getNetworkSlug = (): string => {
 /** Symbol of the wrapped native token: `dex.wrappedNative.symbol`, else "W" + the currency symbol. */
 export const getWrappedNativeSymbol = (): string =>
   readConfig().dex?.wrappedNative?.symbol || `W${getCurrencySymbol()}`;
+
+/**
+ * The icon config.json gives a token (`tokenIcons`), as written there (a path or a URL); null when
+ * it has none. An entry is keyed by a contract address, or by the symbol of the chain's coin
+ * (`address` null) and of the DEX's own tokens (wrapped coin, reward token, `dex.tokens`), which
+ * are found by their address. No token gets an icon for its symbol alone: anyone can deploy
+ * another "USDT".
+ */
+export function configuredTokenIcon(
+  address: string | null,
+  config: AppConfig = readConfig()
+): string | null {
+  const icons = config.tokenIcons ?? {};
+  const iconOf = (key: string | undefined) => (key && icons[key]?.icon) || null;
+  if (address === null) return iconOf(config.currency?.symbol);
+  const wanted = address.toLowerCase();
+  const pinned = Object.keys(icons).find((key) => key.toLowerCase() === wanted);
+  if (pinned) return iconOf(pinned);
+  const own = [
+    config.dex?.wrappedNative,
+    config.dex?.rewardToken,
+    ...Object.values(config.dex?.tokens ?? {}),
+  ];
+  return iconOf(own.find((token) => token?.address?.toLowerCase() === wanted)?.symbol);
+}
 
 export const getCurrencyName = (): string => {
   const config = readConfig();

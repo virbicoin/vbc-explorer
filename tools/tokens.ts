@@ -9,6 +9,7 @@
  *   npm run tokens -- --update-all-vrc20         transfers and holders of the VRC-20 and LP tokens
  *   npm run tokens -- --update-all-vrc721        transfers and holders of the VRC-721 tokens
  *   npm run tokens -- --update-single <address>  the same for one token
+ *   npm run tokens -- --recompute-holders        holders and supply of every token from its stored transfers
  *   npm run tokens -- --sync-lp-tokens           the pairs of the DEX factory as LP tokens
  *   npm run tokens -- --sync-launchpad           the tokens of the Launchpad factories
  *   npm run tokens -- --sync-erc1155             VRC-1155 transfers up to the confirmed head
@@ -36,7 +37,7 @@ import { loadConfig, getFeatures } from '../lib/config';
 import { ERC_CODES, ERC721_INTERFACE_ID } from '../lib/contract/erc';
 import { syncLaunchpadTokens } from '../lib/launchpad/sync';
 import { hiddenFields } from '../lib/security/display-name';
-import { ZERO_ADDR } from '../lib/services/nft.service';
+import { DEAD_ADDR, ZERO_ADDR } from '../lib/services/nft.service';
 import {
   createErc1155Node,
   syncErc1155ToConfirmedHead,
@@ -227,6 +228,7 @@ async function updateToken(tokenAddress: string, kind: Kind, toBlock: number): P
       }
       await recomputeHolders(address, kind);
     }
+    if (kind === 'fungible') await storeSupply(address);
     await Token.updateOne({ address }, { $set: { transfersScannedTo: toBlock } });
   } catch (error) {
     console.error(`❌ Error updating ${LABEL[kind]} token ${address}:`, error);
@@ -234,9 +236,24 @@ async function updateToken(tokenAddress: string, kind: Kind, toBlock: number): P
 }
 
 /**
+ * The supply of a fungible token is what its contract answers: Transfer events alone miss a
+ * wrapped coin's deposits and withdrawals, and the liquidity a pair locks at the zero address.
+ * When the call fails, the sum recomputeHolders() stored stays.
+ */
+async function storeSupply(address: string): Promise<void> {
+  const supply = await read(address, 'totalSupply').then(String, () => null);
+  if (supply === null) return;
+  await Token.updateOne(
+    { address, supply: { $ne: supply } },
+    { $set: { supply, totalSupply: supply, updatedAt: new Date() } }
+  );
+}
+
+/**
  * Holders, holder count and supply of a token from its stored transfers. A VRC-721 transfer
- * moves one token; its supply is the number of tokens minted. A fungible token's supply is what
- * its holders have.
+ * moves one token; its supply is the number of tokens minted. For a fungible token the sum of
+ * what its holders have is stored until storeSupply() has the contract's answer. The dead address
+ * keeps its row (it does hold the tokens) but is not counted as a holder, as the pages show it.
  */
 async function recomputeHolders(address: string, kind: Kind): Promise<void> {
   const db = requireDb();
@@ -290,11 +307,12 @@ async function recomputeHolders(address: string, kind: Kind): Promise<void> {
   const supply = String(
     kind === 'nft' ? transfers.filter((transfer) => transfer.from === ZERO_ADDR).length : total
   );
+  const counted = holders.filter((holder) => holder.holderAddress !== DEAD_ADDR).length;
   await db
     .collection('tokens')
     .updateOne(
       { address },
-      { $set: { supply, totalSupply: supply, holders: holders.length, updatedAt: new Date() } }
+      { $set: { supply, totalSupply: supply, holders: counted, updatedAt: new Date() } }
     );
   console.log(
     `✅ ${LABEL[kind]} ${address}: ${transfers.length} transfers, ${holders.length} holders`
@@ -657,6 +675,7 @@ ${JOBS.map((job) => `                               ${job.name}: every ${job.min
   --update-all-vrc20         transfers and holders of the VRC-20 and LP tokens
   --update-all-vrc721        transfers and holders of the VRC-721 tokens
   --update-single <address>  the same for one token
+  --recompute-holders        holders and supply of every token again, from its stored transfers
   --sync-lp-tokens           the pairs of the DEX factory as LP tokens, then their transfers
   --sync-launchpad           the tokens of the Launchpad factories
   --sync-erc1155             VRC-1155 transfers up to the confirmed head`
@@ -693,6 +712,25 @@ ${JOBS.map((job) => `                               ${job.name}: every ${job.min
       },
     ],
     [args.includes('--update-all-vrc721'), () => updateTokens('nft')],
+    [
+      args.includes('--recompute-holders'),
+      async () => {
+        for (const kind of Object.keys(TOKEN_TYPES) as Kind[]) {
+          const tokens = (await Token.find({ type: { $in: TOKEN_TYPES[kind] } })
+            .select('address')
+            .lean()) as Array<{ address: string }>;
+          for (const { address } of tokens) {
+            // a token without stored transfers keeps what its registration wrote
+            const stored = await requireDb()
+              .collection('tokentransfers')
+              .findOne({ tokenAddress: address }, { projection: { _id: 1 } });
+            if (!stored) continue;
+            await recomputeHolders(address, kind);
+            if (kind === 'fungible') await storeSupply(address);
+          }
+        }
+      },
+    ],
     [args.includes('--update-all-vrc20'), () => updateTokens('fungible')],
     [
       args.includes('--sync-lp-tokens'),

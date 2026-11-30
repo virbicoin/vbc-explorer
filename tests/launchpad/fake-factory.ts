@@ -56,6 +56,7 @@ const LEGACY = contractAbi([
 const ERC20 = contractAbi([
   'function balanceOf(address owner) view returns (uint256)',
   'function totalSupply() view returns (uint256)',
+  'function logoUrl() view returns (string)',
 ]);
 
 export interface FakeToken {
@@ -71,6 +72,8 @@ export interface FakeToken {
   liveSupply: bigint;
   createdAt: number;
   logoUrl?: string;
+  /** What the token's own `logoUrl()` answers; a token without the function when undefined. */
+  ownLogoUrl?: string;
   description?: string;
   website?: string;
   balances: Record<string, bigint>;
@@ -199,6 +202,9 @@ export class FakeFactoryWorld {
       }
       if (fn.name === 'totalSupply') {
         return ERC20.encode(fn.name, [token.liveSupply]);
+      }
+      if (fn.name === 'logoUrl' && token.ownLogoUrl !== undefined) {
+        return ERC20.encode(fn.name, [token.ownLogoUrl]);
       }
     }
     return '0x';

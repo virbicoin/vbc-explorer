@@ -77,6 +77,7 @@ interface StoredToken {
   source?: string | null;
   factory?: string | null;
   factoryVerified?: boolean;
+  logoUrl?: string | null;
   createdAt?: Date;
   hidden?: boolean;
 }
@@ -98,10 +99,11 @@ export function toPublicToken(doc: StoredToken): PublicLaunchpadToken {
 }
 
 /**
- * Persist a factory-vouched token. Existing documents are only marked as
- * factory-verified (names, supply and holders are maintained by the token
- * scanner); new documents take every value from the chain, and the creator's
- * real `balanceOf()` becomes the first holder row.
+ * Persist a factory-vouched token. An existing document is marked as
+ * factory-verified and follows the logo the token names (names, supply and
+ * holders are maintained by the token scanner); a new document takes every
+ * value from the chain, and the creator's real `balanceOf()` becomes the first
+ * holder row.
  */
 export async function registerFactoryToken(
   info: FactoryTokenInfo,
@@ -115,6 +117,9 @@ export async function registerFactoryToken(
     if (existing.factory !== info.factory) patch.factory = info.factory;
     if (!existing.createdBy && info.creator !== ZERO_ADDRESS) patch.createdBy = info.creator;
     if (!existing.source) patch.source = 'launchpad';
+    // the logo the chain names: also for a token the scan registered first, and after its owner
+    // changed it. A stored logo is never removed for want of one on the chain
+    if (info.logoUrl && existing.logoUrl !== info.logoUrl) patch.logoUrl = info.logoUrl;
     if (Object.keys(patch).length === 0)
       return { status: 'unchanged', token: toPublicToken(existing) };
     await Token.updateOne({ address: info.address }, { $set: patch });

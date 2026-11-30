@@ -15,8 +15,10 @@ export function formatNumber(num: number | string): string {
 
 /**
  * A raw token amount as a decimal number with thousands separators and at most six decimals
- * (rounded): formatTokenAmount('1234500000000000000000', 18) is '1,234.5'. Computed in integers,
- * so large supplies keep every digit. Text that is no integer comes back unchanged.
+ * (rounded): formatTokenAmount('1234500000000000000000', 18) is '1,234.5'. An amount too small for
+ * six decimals is written in full ('0.000000000000001022'), so what is there never reads as 0.
+ * Computed in integers, so large supplies keep every digit. Text that is no integer comes back
+ * unchanged.
  */
 export function formatTokenAmount(raw: string | bigint, decimals: number = 18): string {
   let value: bigint;
@@ -27,6 +29,9 @@ export function formatTokenAmount(raw: string | bigint, decimals: number = 18): 
   }
   const unit = 10n ** BigInt(decimals);
   const millionths = (value * 1_000_000n + unit / 2n) / unit;
+  if (millionths === 0n && value > 0n) {
+    return `0.${value.toString().padStart(decimals, '0')}`.replace(/0+$/, '');
+  }
   const whole = (millionths / 1_000_000n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   const fraction = (millionths % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
   return fraction ? `${whole}.${fraction}` : whole;

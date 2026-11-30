@@ -117,7 +117,7 @@ export default function TokensPage() {
   const [nativeSupply, setNativeSupply] = useState<string>('0');
 
   // Get token icon/color functions from config
-  const { getTokenIcon, getTokenColor } = useTokenConfig();
+  const { getTokenColor } = useTokenConfig();
 
   // Pagination state
   const [currentPage, setCurrentPage] = useState(1);
@@ -169,22 +169,10 @@ export default function TokensPage() {
         if (!res.ok) throw new Error('Failed to fetch tokens');
         const data = await res.json();
 
-        // Support both new format (data.data) and old format (data.tokens)
-        const tokenList = data.data || data.tokens || [];
+        // the API lists the coin first, then the tokens with the most holders
+        setTokens(data.data || []);
 
-        // Sort tokens (Native first, then by address descending)
-        const sortedTokens = tokenList.sort((a: Token, b: Token) => {
-          // Show the Native token first
-          if (a.type === 'Native') return -1;
-          if (b.type === 'Native') return 1;
-
-          // Sort other tokens by address (newest first)
-          return b.address.localeCompare(a.address);
-        });
-        setTokens(sortedTokens);
-
-        // Update pagination info (support both new and old format)
-        const pagination = data.meta?.pagination || data.pagination;
+        const pagination = data.meta?.pagination;
         if (pagination) {
           setTotalPages(pagination.totalPages || 1);
           setTotalTokens(pagination.total || 0);
@@ -325,8 +313,8 @@ export default function TokensPage() {
                   </tr>
                 ) : (
                   filteredTokens.map((token, index) => {
-                    // Use logoUrl from API if available, otherwise fall back to config
-                    const iconUrl = token.logoUrl || getTokenIcon(token.symbol);
+                    // the API gives the icon: one configured for this contract or the token's own
+                    const iconUrl = token.logoUrl;
                     return (
                       <tr
                         key={`${token.address}-${index}`}

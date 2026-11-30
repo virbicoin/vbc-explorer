@@ -91,6 +91,7 @@ const LEGACY_TOKEN_INFO_ABI = parseAbi([
 const ERC20_ABI = parseAbi([
   'function balanceOf(address owner) view returns (uint256)',
   'function totalSupply() view returns (uint256)',
+  'function logoUrl() view returns (string)',
 ]);
 
 const asAddress = (value: string) => value as Hex;
@@ -245,6 +246,25 @@ export async function readBalanceOf(
   }
 }
 
+/**
+ * The token's own `logoUrl()` (Launchpad V2 tokens have one, and their owner can change it); null
+ * when the token has none or it is empty.
+ */
+async function readLogoUrl(client: FactoryClient, token: string): Promise<string | null> {
+  const result = await client.call(
+    token,
+    encodeFunctionData({ abi: ERC20_ABI, functionName: 'logoUrl' })
+  );
+  if (isEmptyResult(result)) return null;
+  try {
+    return optionalText(
+      decodeFunctionResult({ abi: ERC20_ABI, functionName: 'logoUrl', data: result as Hex })
+    );
+  } catch {
+    return null;
+  }
+}
+
 async function readTotalSupply(client: FactoryClient, token: string): Promise<string | null> {
   const result = await client.call(
     token,
@@ -360,6 +380,8 @@ export async function describeFactoryToken(
     )
   );
   const liveSupply = await readTotalSupply(client, address);
+  // the logo the token names now, else the one the factory recorded at creation
+  const logoUrl = (await readLogoUrl(client, address)) ?? info?.logoUrl ?? null;
   return {
     address,
     factory: factory.address,
@@ -370,7 +392,7 @@ export async function describeFactoryToken(
     decimals: Number.isFinite(info?.decimals) ? (info?.decimals as number) : 18,
     totalSupply: liveSupply ?? info?.totalSupply ?? '0',
     createdAt: info?.createdAt ?? null,
-    logoUrl: info?.logoUrl ?? null,
+    logoUrl,
     description: info?.description ?? null,
     website: info?.website ?? null,
   };

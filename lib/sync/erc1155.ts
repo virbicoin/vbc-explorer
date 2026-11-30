@@ -35,6 +35,7 @@ import { getClient } from '../web3/provider';
 import { Block, Contract, Token, TokenHolder, TokenTransfer } from '../../models/index';
 import { ERC_CODES, ERC1155_INTERFACE_ID } from '../contract/erc';
 import { hiddenFields } from '../security/display-name';
+import { DEAD_ADDR } from '../services/nft.service';
 import { logger } from '../logger';
 import { claimRange, completeRange, loadRangeScan } from './range-scan';
 import { dbHeadNumber } from './reorg';
@@ -283,7 +284,8 @@ export async function refreshErc1155Holders(tokenAddress: string): Promise<numbe
     { address: tokenAddress },
     {
       $set: {
-        holders: totals.length,
+        // the dead address keeps its row but is not counted (as tools/tokens.ts does)
+        holders: totals.filter(({ holder }) => holder !== DEAD_ADDR).length,
         totalSupply: outstanding.toString(),
         supply: outstanding.toString(),
         updatedAt: new Date(),

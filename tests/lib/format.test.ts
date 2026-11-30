@@ -32,7 +32,12 @@ describe('formatTokenAmount', () => {
     expect(formatTokenAmount('1234500000000000000000', 18)).toBe('1,234.5');
     expect(formatTokenAmount('777075307254', 6)).toBe('777,075.307254');
     expect(formatTokenAmount('994732232', 0)).toBe('994,732,232');
-    expect(formatTokenAmount('1', 18)).toBe('0'); // less than half a millionth
+    // less than half a millionth: every digit instead of 0
+    expect(formatTokenAmount('1', 18)).toBe('0.000000000000000001');
+    expect(formatTokenAmount('1022', 18)).toBe('0.000000000000001022');
+    expect(formatTokenAmount('499999999999', 18)).toBe('0.000000499999999999');
+    expect(formatTokenAmount('500000000000', 18)).toBe('0.000001');
+    expect(formatTokenAmount('3', 8)).toBe('0.00000003');
     expect(formatTokenAmount('1500000000000', 18)).toBe('0.000002'); // rounded
     expect(formatTokenAmount(0n, 18)).toBe('0');
   });

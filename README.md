@@ -1787,7 +1787,7 @@ VirBiCoin (8 VBC, 1 VBC less every 2,100,000 blocks from block 4,200,000, down t
 - `GET /api/richlist?page=1&limit=50` - Wealth distribution and top addresses
 
 ### Token and NFT APIs
-- `GET /api/tokens` - List all tracked tokens (ERC-20, ERC-721, ERC-1155)
+- `GET /api/tokens` - The chain's coin and the tokens someone holds, most holders first (`page`, `limit` up to 100, `type=vrc20` or `type=nft`). Read from the database only; hidden and blacklisted tokens are left out. `logoUrl` is the icon `tokenIcons` gives the contract (by address), else the token's own logo
 - `GET /api/tokens/[address]` - A token with its contract, statistics and one page each of holders and transfers (`holdersPage`, `holdersLimit`, `transfersPage`, `transfersLimit`); an NFT collection also lists its items (`nftsPage`, `nftsLimit`, at most 12 a page). 404 when the address is no token
 - `GET /api/tokens/[address]?tokenId=<id>` - One NFT: metadata read from `tokenURI`, the current holder (`owner`, null for a burned token), the contract's creator, the mint time and the transfers. 404 when the id does not exist
 - `GET /api/tokens/[address]/balance?wallet=<address>` - Balance, share and rank of one holder

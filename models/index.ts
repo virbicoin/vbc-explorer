@@ -598,6 +598,8 @@ AccountSchema.index({ balance: -1 });
 // Contract / tokens: list APIs filter `hidden: { $ne: true }` (spam-name flag).
 ContractSchema.index({ hidden: 1 });
 TokenSchema.index({ hidden: 1 });
+// the token list: most holders first (app/api/tokens/route.ts)
+TokenSchema.index({ holders: -1, address: 1 });
 
 // Market: latest price lookups (`findOne().sort({ timestamp: -1 })`).
 MarketSchema.index({ timestamp: -1 });

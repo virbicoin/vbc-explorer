@@ -332,12 +332,23 @@ const priceData = await getNativePrice();
 - `/api/dex/geckoterminal/pools`、`/api/dex/stats` などに影響
 - 非推奨/テスト用プールに使用
 
-### トークン一覧のブラックリスト（`/api/tokens`）
-- `config.json` の `blacklist` で `/api/tokens`（および `/tokens` ページ）の表示を制御
-  - `symbols`: シンボル一致で除外（例: `TEST`/`FIX`/`FIX2`）。同名で複数アドレスがあるテスト/ジャンクトークンを一括で隠す
-  - `tokens`: アドレス一致で除外
-  - `lpPairs`: LP ペアアドレスで除外
-- Launchpad トークンは現行 + `launchpad.legacyFactories` の TokenFactory から取得し、`tokenholders` 未登録でも供給があれば表示
+### トークン一覧（`/api/tokens`）
+
+`/tokens` の画面が読む。2026-11-30 に書き直した（665 行 → 約 140 行、1 回 0.3〜1.1 秒 → 約 0.015 秒）。以前はリクエストのたびに全コントラクト（ソースコードごと）と全トークンを読み、VRC-20 ごとに `totalSupply()`、ロゴのないトークンごとに `logoUrl()`、NFT ごとに `totalSupply()`、Launchpad のファクトリーごとに `getAllTokens()` をノードへ問い合わせていた（本番で 1 回あたり約 200 回）。
+
+- **`tokens` コレクションだけから作る。ノードには問い合わせない。** 絞り込み・並び（保有者の多い順、同数はアドレス順）・ページングは DB の 1 つの検索で行う（インデックス `{ holders: -1, address: 1 }`）。全件を読んでメモリーで絞らない
+- 載る条件: 保有者がいる（`tokens.holders > 0`。トークンのジョブが dead アドレスを除いた数を保存する）、代替可能トークンは供給量がある、`hidden` でない、`config.json` の `blacklist` にない
+  - `blacklist.tokens` / `blacklist.lpPairs`: アドレス一致。`blacklist.symbols`: シンボルの完全一致（大文字小文字は区別しない。例: `TEST`/`FIX`/`FIX2`）
+  - 全量が dead アドレスにあるトークン（本番の FLT・SLT・TLT）は載らない。以前は保存値の「保有者 1」で載っていた
+- 1 行目はチェーンのコイン（`type=nft` 以外）。`type=vrc20` はコインと VRC-20、`type=nft` は VRC-721 / VRC-1155、指定なしは LP も含む全部
+- 応答の項目は `address, name, symbol, type, decimals, holders, supply, totalSupply, verified, logoUrl` だけ。DB の文書をそのまま広げない（以前は `_id` や `transfersScannedTo` まで出ていた）
+- **アイコンはコントラクトのアドレスで決める**（`lib/config.ts` の `configuredTokenIcon()`）。`tokenIcons` のキーは、コントラクトのアドレスか、チェーンのコインと DEX 自身のトークン（`dex.wrappedNative` / `rewardToken` / `dex.tokens`）のシンボル。後者はアドレスが一致したときだけ使う。**シンボルが同じというだけではアイコンを付けない**（誰でも「USDT」を作れる）。設定がなければトークン自身の `logoUrl`（`sanitizeImageUrl()` と旧ドメインの置き換えを通す）
+- Launchpad のトークンは、登録 API と Launchpad の同期（起動時と 1 時間ごと）で `tokens` に入る。一覧のたびにファクトリーを読まない
+- テストは `tests/api/tokens-list.test.ts`（ノードを呼んだら失敗する）。変えるときは TK01 の `~/tokens-refactor/snap-list.sh` で前後を比べる
+- 本番反映時の注意（この書き直しを入れるとき）:
+  - 反映後に `npm run tokens -- --recompute-holders` を 1 回流す（explorerDB への書き込み。承認が要る）。流すまで `tokens.holders` は dead アドレスを含む古い数のままで、全量が焼却済みのトークンが「保有者 1」で一覧に残る
+  - `tokenIcons` がシンボルだけのトークンはアイコンが消える。本番では SUGAR（OsatoNFT `0x117d3428a569c25b5d51f6d0a71d62255ac02a8e`）が該当するので、config.json の `tokenIcons` にそのアドレスのキーを足す
+  - インデックス `tokens { holders: -1, address: 1 }` は worker の起動時に作られる。供給量（`storeSupply()`）と Launchpad のロゴは通常のジョブが埋める
 
 ### DEX 価格セキュリティ
 - **オンチェーン価格導出**: VBC/USDT ペアはプールのリザーブ比率で価格を計算
@@ -402,14 +413,16 @@ export async function GET(request: NextRequest) {
 
 - ジョブは `JOBS` の 1 つの表（名前・間隔・関数）。起動時に全ジョブを順に 1 回、そのあと各自のタイマー。前の回が終わっていなければ次の回は始めない。`--once` は 1 巡して終了する
 - 転送を読むのは `updateToken(address, kind, toBlock)` の 1 本。`kind` は `fungible`（VRC-20 と LP）か `nft`（VRC-721）で、保存済みの `type` から決める。`--update-single` も種類を見て読む（以前は VRC-20 を NFT として読み、`tokenId` に金額を入れた文書を書いていた）
-- 保有者の計算も `recomputeHolders()` の 1 本（BigInt。NFT は 1 回の転送で 1）。`percentage` は小数 2 桁で切り捨て。NFT の供給量は mint の数、代替可能トークンは保有者の合計
+- 保有者の計算も `recomputeHolders()` の 1 本（BigInt。NFT は 1 回の転送で 1）。`percentage` は小数 2 桁で切り捨て。`tokens.holders` は dead アドレスを除いた数（行は残す。画面と一覧 API が同じ数を出す）
+- 供給量: NFT は mint の数。代替可能トークンはコントラクトの `totalSupply()`（`storeSupply()`。毎回読む。ラップドコインの預け入れは Transfer を出さず、ペアはゼロアドレスに最小流動性を固定するので、転送の合計とは合わない）。答えないときだけ保有者の合計
+- `--recompute-holders`: 転送が保存されている全トークンの保有者・保有者数・供給量を、保存済みの転送から作り直す（ノードのログは読まない）。転送が 1 件もないトークン（Launchpad の登録が作成者の残高だけ入れたもの）は触らない。数え方を変えたときに 1 回流す
 - NFT の転送のキーは `tokenAddress + tokenId + blockNumber + to`（1 つの取引が複数の Transfer を出す。`transactionHash` だけをキーにすると失われる）。VRC-20 は `transactionHash + logIndex`（`lib/sync/token-transfers.ts`）
 - 新しいトークンの判定は `probeToken()` だけ: name・symbol・decimals が答えれば VRC-20、そうでなく `supportsInterface(0x80ac58cd)` が true なら VRC-721、false を返したときだけ `tokenURI(1)` を試す（revert したら試さない。判定を広げると再スキャンで登録が増える）
 - `Contract` の文書は sync が先に作る。無いときだけ `$setOnInsert` で足す（`ERC` は `ERC_CODES`。以前は VRC-721 に 3 = ERC223 を書いていた）
 - ABI は人が読める形式の 1 つの配列（`callContract` が解釈する）。JSON の ABI を足さない
 - 単発実行（フラグ付き）は終わったら `process.exit(0)` する。キャッシュのタイマーなどが残り、以前は終了しなかった
 - テストは `tests/tools/tokens.test.ts`（`main()` を通す）。ロジックを変えたら、TK01 で `~/tokens-refactor/` の `reset.js` → `tokens --once` → `export.js` の結果を前後で比べる
-- 残っている順序依存（未修正）: LP を LP 同期が先に登録すると `verified: true`・既定値なしの文書、スキャンが先だと `verified: false` の文書になる。Launchpad のトークンも、スキャンが先に登録すると `metadata` / `logoUrl` が入らない
+- 残っている順序依存（未修正）: LP を LP 同期が先に登録すると `verified: true`・既定値なしの文書、スキャンが先だと `verified: false` の文書になる。Launchpad のトークンは、スキャンが先に登録すると `metadata` が入らない（`logoUrl` は 2026-11-30 から同期が追従する。`lib/launchpad/sync.ts`）
 
 ### トークン詳細 API（app/api/tokens/[address]/route.ts）
 
@@ -474,10 +487,10 @@ API は、次の複数の手がかりからトークンの種類を推定しま�
 ### トークンアイコンが表示されない（旧ドメイン 502）
 Launchpad トークン（例: STEN/VBCAT）のアイコンが消える場合、オンチェーンの `logoUrl()` が旧エクスプローラードメイン `explorer.digitalregion.jp`（現在は HTTP 502）を指していることが原因です。`/api/tokens` は次の方針でこれを解決します。
 
-- **アイコン解決順序**: `config.json` の `tokenIcons`（シンボル一致）→ DEX 設定のアドレス一致 → オンチェーン `logoUrl()`
+- **アイコン解決順序（2026-11-30 から）**: `config.json` の `tokenIcons`（コントラクトのアドレス、または DEX 自身のトークンのアドレス一致）→ `tokens` に保存した `logoUrl`（Launchpad の同期が、トークン自身の `logoUrl()`、なければファクトリーの記録から入れる）。シンボルだけの一致では付けない
 - **旧ドメインの正規化**: DB・オンチェーン由来の `logoUrl` は `normalizeLegacyLogoUrl()`（`lib/utils/format.ts`）で現行ドメイン（`config.explorer.url` のホスト）へ書き換え。旧ドメインと新ドメインは同じ画像パス（`/img/STEN.svg` 等）を提供するため、ホスト名のみ差し替えればよい
-- **設定駆動（ハードコードしない）**: アイコンのベース URL は `config.explorer.url`、書き換え対象の旧ドメインは `config.explorer.legacyUrls`（フルURLの配列）から取得。`normalizeLegacyLogoUrl()` はネットワーク非依存の純粋関数で、`legacyUrls` が空なら no-op。VirBiCoin では `config.json` に `"legacyUrls": ["https://explorer.digitalregion.jp"]` を設定（旧ドメインが HTTP 502 のため）
-- 恒久的にアイコンを差し替えたい場合は `config.json` の `tokenIcons` にシンボルとパスを追加
+- **設定駆動（ハードコードしない）**: アイコンのベース URL は `config.explorer.url`、書き換え対象の旧ドメインは `config.explorer.legacyUrls`（フルURLの配列）から取得。`normalizeLegacyLogoUrl()` はネットワーク非依存の純粋関数で、`legacyUrls` が空なら no-op。**本番 TK04 の config.json には 2026-11-30 時点で `legacyUrls` がない**（STEN・VBCAT のロゴは旧ドメイン `explorer.digitalregion.jp` のまま返る）。旧ドメインを止める前に `"legacyUrls": ["https://explorer.digitalregion.jp"]` を入れる
+- 恒久的にアイコンを差し替えたい場合は `config.json` の `tokenIcons` に、そのコントラクトのアドレスをキーにしてパスを追加
 - **Launchpad ページも同様に正規化（2026-07）**: `/launchpad`（TokenList/MyTokens/トークン管理ページ）はチェーンを直接読むため、クライアント側でも `normalizeLegacyLogoUrl()` を表示時に適用。`explorer.url` / `explorer.legacyUrls` は `/api/config/client` が公開し、`useLaunchpadConfig` が `explorerHost` / `legacyExplorerHosts` として提供
 
 ### Launchpad の登録はファクトリー認証（2026-10）
@@ -1113,7 +1126,7 @@ DefiLlama はこのエクスプローラーを VirBiCoin の Blockscout とし�
 - 2026-11-30 に、どこからも使われていなかった二重の定義を消した: `lib/types/index.ts`（Block や Token などの別の型一式）、`lib/db/base-repository.ts` と `lib/db/connection.ts`（使われないままのリポジトリ層と接続マネージャー）、`lib/db/index.ts`（`@/lib/db` は `lib/db.ts` に解決されるので届かなかったバレル）、`lib/models.ts`（別名）。**リポジトリ層やサービス層を先に作らない。** 共有する処理が 2 箇所に現れてから、既存のファイルへ寄せる
 - DB への接続: `connectDB()`（models/index.ts。失敗をログに出すだけで例外にしない）、`dbConnect()`（lib/db.ts。つながっていなければ例外）、接続済みのハンドルは `requireDb()` / `tryGetDb()`（lib/db/get-db.ts）
 - 画面が読む応答の型は、まだページごとに書いてある（`TokenDetailClient.tsx` の `TokenData` など）。API の応答を変えたら、それを読むページの型も直す
-- 行数の多いファイルは、分ける前に、使われていない処理・二重の処理・偽の値がないかを見る。`app/api/route.ts` は 2,040 → 465 行（`lib/api/blockscout/` へ分割）、`app/api/tokens/[address]/route.ts` は 1,392 → 約 420 行、`tools/tokens.ts` は 1,496 → 約 750 行（後の 2 つは分割なし）。同じ作りが残っているのは `app/api/tokens/route.ts`（一覧。リクエストごとに全コントラクトと全トークンを読み、VRC-20 ごとにノードへ `totalSupply()` を聞く）
+- 行数の多いファイルは、分ける前に、使われていない処理・二重の処理・偽の値がないかを見る。`app/api/route.ts` は 2,040 → 465 行（`lib/api/blockscout/` へ分割）、`app/api/tokens/[address]/route.ts` は 1,392 → 約 420 行、`tools/tokens.ts` は 1,496 → 約 800 行、`app/api/tokens/route.ts` は 665 → 約 140 行（後の 3 つは分割なし）
 - `any` は段階的に減らす（ESLint は `@typescript-eslint/no-explicit-any` を warn で数えている）
 
 ### テスト基盤（`tests/`）
