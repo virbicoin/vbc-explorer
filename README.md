@@ -187,7 +187,7 @@ The explorer includes an optional lock-and-mint bridge that moves the native coi
 - **Withdraw (wrapped → native)** - Approve and burn the wrapped token on the remote chain; the relayer releases the locked native coin back on this chain.
 - **Recipient override** - Send the bridged amount to any address, not just the connected wallet.
 - The wrapped token is always backed 1:1 by the coins locked in the vault.
-- **Minimum and fee (optional)** - When the bridge's relayer applies a minimum deposit and a fee, list them in `route.depositTerms`: the form then shows both, the amount that will arrive (deposit minus fee), and refuses a deposit below the minimum. Terms that start at a later block are announced on the form in advance. The terms are the relayer's; the page only displays them.
+- **Minimum and fee (optional)** - When the bridge's relayer applies a minimum deposit and a fee, list them in `route.depositTerms`: the form then shows both, the amount that will arrive (deposit minus fee), and refuses a deposit below the minimum. Terms that start at a later block are announced on the form in advance, and the form already holds deposits to them from an hour before they start (a deposit is mined after the form checked it, and the relayer goes by the block it was mined in). The terms are the relayer's; the page only displays them.
 
 ### Convert to Other Assets
 
@@ -760,7 +760,7 @@ Rules for contributors: define models only in `models/index.ts` (no inline `mong
 
 - Source: `traces.url` in `config.json` (or `TRACE_RPC_URL`) - the IPC socket path or an http(s) / ws(s) URL of a node that answers the Parity-style `trace_transaction` (OpenEthereum / Ovbc started with `--tracing on`, archive; Erigon and Nethermind work too) or, on Geth and its forks (Gvbc, core-geth), `debug_traceTransaction` with the built-in `callTracer`: the app tries `trace_transaction` first and switches when the node answers -32601. A Geth-style node needs the `debug` namespace on that endpoint and, for old blocks, `--gcmode archive`. Ovbc usually opens the trace API on its IPC socket only (`~/.local/share/openvirbicoin/jsonrpc.ipc`), which needs no change to the public RPC. Without a source the app logs a warning and stays idle.
 - Every frame except the top-level call is stored, as on Blockscout (a top-level creation is kept: it names the created contract). `error` is the frame's own error; `reverted` is also true below a failed call, whose effects were undone.
-- It follows the confirmed part of the chain (stored head minus `sync.confirmations` minus one) block range by block range; each range is rewritten as a whole, so runs can be repeated. A frame is only written when the node traced it in the block the database holds. Deeper reorganisations rewind its marker (`scan_progress` `internal-transactions`) and the heights are indexed again.
+- It follows the confirmed part of the chain (stored head minus `sync.confirmations` minus one, and never past a block that is not stored yet: while the history is still being filled in, it follows right behind it) block range by block range; each range is rewritten as a whole, so runs can be repeated. A frame is only written when the node traced it in the block the database holds. Deeper reorganisations rewind its marker (`scan_progress` `internal-transactions`) and the heights are indexed again.
 - Contracts created by contracts are registered in `Contract` (and, when they are tokens, in `tokens` by the `tokens` app), like the ones a transaction creates.
 
 ```bash

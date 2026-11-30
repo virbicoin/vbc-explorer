@@ -368,7 +368,7 @@ const priceData = await getNativePrice();
 
 ブリッジのリレイヤーが預け入れに最小額と手数料を設ける場合（決めるのはブリッジ側。この画面は表示するだけ）、config.json の `bridge.routes[].depositTerms` に `[{ "fromBlock": <このチェーンのブロック>, "min": "100", "fee": "10" }]` と書く（額は資産の単位の 10 進文字列。無ければ従来どおり）。
 
-- 画面は次のブロックに効くルールを使う（`depositTermsAt()`、`app/bridge/lib/config.ts`）。最小額未満では送信できず、届く額（預けた額 − 手数料）を表示する。自動変換の見積もりと `minOut` も、手数料を引いた額で計算する（リモート側の実行コントラクトに届くのはその額）
+- 画面は、次のブロックのルールと、この先 1 時間（`DEPOSIT_TERMS_MARGIN_SECONDS`）以内に始まるルールのうち、最小額・手数料それぞれの大きいほうで判定する（`depositTermsForForm()`、`app/bridge/lib/config.ts`）。リレイヤーは預け入れが**採掘されたブロック**のルールで判定するので、画面が見た高さの次のブロックだけで判定すると、最小額が上がる直前に通した預け入れが切り替え後に採掘され、中継されない（金庫は受け取るので、資金が送信元側に残る。2026-12-01 のレビューで指摘。それまでは `depositTermsAt()` で次のブロックだけを見ていた）。最小額未満では送信できず、届く額（預けた額 − 手数料）を表示する。自動変換の見積もりと `minOut` も、手数料を引いた額で計算する（リモート側の実行コントラクトに届くのはその額）
 - まだ始まっていないルールは、開始ブロックとおよその時期（`network.blockTime` から）を添えて入力欄の下に予告する（`upcomingDepositTerms()`）。先に config.json に入れておけば、利用者は開始前に知ることができる
 - 値はブリッジ側の設定と同じブロック・同じ額にする。ずれると、画面の表示と実際に届く額が食い違う
 - 本番 TK04 には 2026-12-01 00:58 に反映済み（r39、承認あり）。config.json の VBC → BSC の経路に `depositTerms: [{ fromBlock: 3453000, min: "100", fee: "10" }]` を入れた（前の版は `config.json.bak-20261201-r39`）。`/api/config/client` の差はこの 1 項目だけで、ブリッジ画面には開始前の予告が出ている
@@ -440,7 +440,11 @@ export async function GET(request: NextRequest) {
 - 保有者の計算も `recomputeHolders()` の 1 本（BigInt。NFT は 1 回の転送で 1）。`percentage` は小数 2 桁で切り捨て。`tokens.holders` は dead アドレスを除いた数（行は残す。画面と一覧 API が同じ数を出す）
 - 供給量: NFT は今ある ID の数（最後の受け取り手が burn アドレスでない ID。トークン画面と同じ `calculateNftOwnership()`。2026-11-30 までは mint の数で、焼却した ID も数えていたので、一覧とトークン画面で数が違った）。代替可能トークンはコントラクトの `totalSupply()`（`storeSupply()`。毎回読む。ラップドコインの預け入れは Transfer を出さず、ペアはゼロアドレスに最小流動性を固定するので、転送の合計とは合わない）。答えないときだけ保有者の合計
 - `--recompute-holders`: 転送が保存されている全トークンの保有者・保有者数・供給量を、保存済みの転送から作り直す（ノードのログは読まない）。転送が 1 件もないトークン（Launchpad の登録が作成者の残高だけ入れたもの）は触らない。数え方を変えたときに 1 回流す（NFT の供給量の数え方を変えた 2026-11-30 の版を入れたあとも 1 回。流すまで、焼却のあった NFT コレクションの一覧の供給量は mint の数のまま。本番 TK04 は同日 23:47 に実施済み: 55 コレクションのうち 53 の保存値が変わり、一覧に出ているものでは SUGAR が 115 → 114）
-- NFT の転送のキーは `tokenAddress + tokenId + blockNumber + to`（1 つの取引が複数の Transfer を出す。`transactionHash` だけをキーにすると失われる）。VRC-20 は `transactionHash + logIndex`（`lib/sync/token-transfers.ts`）
+- 転送のキーは VRC-20 も VRC-721 も `transactionHash + logIndex`（イベント 1 件につき 1 文書。`lib/sync/token-transfers.ts`）。VRC-721 は 2026-12-01 まで `tokenAddress + tokenId + blockNumber + to` で、同じブロックの中で同じ ID が同じ相手に 2 回渡る（A→B→A→B）と 1 文書に上書きされ、保有者が狂った。`logIndex` のない VRC-721 の文書は旧形式で、`updateToken()` がそのコレクションの全履歴を先頭ブロックから読み直せた回に、新形式を書いてから消す（`legacyNftTransferFilter()`。VRC-20 のときと同じやり方。ノードがログを返さなかった回は消さない）
+- **VRC-721 の ID は正確な値で保存する**（`nftTokenId()`）: 2^53 − 1 までは数値（今までの文書と同じ）、それを超えたら 10 進文字列。ID は uint256 で、`Number()` に通すと 2^53 と 2^53 + 1 が同じ値になり、2 個のトークンが 1 個と数えられた。ID を数値として引き算・`Number()` しない。並べるのは `compareNftTokenIds()`、URL やリクエストの ID は `parseNftTokenId()`、所有者の計算（`calculateNftOwnership()`）のキーも `nftTokenId()` を通した値。文字列の ID の文書はドライバーで読む・絞る（Mongoose は Number にキャストする。VRC-1155 と同じ）。`tokenURI` は `BigInt(id)` で呼ぶ
+- **保有者の並び順はイベントの順**: NFT の転送は `{ blockNumber: 1, logIndex: 1 }` で並べる（同じブロックの転送は時刻が同じ）
+- **リオーグで転送を失ったトークンは、保有者を作り直す**: `replaceBlock()` が、消す転送のトークンの `tokens.reorgedTransfers` を 1 増やす（消す前に。置き換え後の範囲にそのトークンの転送がなければ、ほかに再計算のきっかけがなく、消えた転送の保有者が残っていた）。`updateToken()` は新しい転送があるとき**か** `reorgedTransfers > 0` のときに `recomputeHolders()` を呼び、0 に戻す。VRC-1155 は `syncErc1155Range()` が同じことをする
+- `updateToken()` の最後の位置の更新は、読み始めたときの `transfersScannedTo` と `reorgedTransfers` が変わっていないときだけ行う（その間に `replaceBlock()` が巻き戻した位置を上書きしない。上書きすると、その高さを読み飛ばす）
 - 新しいトークンの判定は `probeToken()` だけ: name・symbol・decimals が答えれば VRC-20、そうでなく `supportsInterface(0x80ac58cd)` が true なら VRC-721、false を返したときだけ `tokenURI(1)` を試す（revert したら試さない。判定を広げると再スキャンで登録が増える）
 - `Contract` の文書は sync が先に作る。無いときだけ `$setOnInsert` で足す（`ERC` は `ERC_CODES`。以前は VRC-721 に 3 = ERC223 を書いていた）
 - ABI は人が読める形式の 1 つの配列（`callContract` が解釈する）。JSON の ABI を足さない
@@ -650,12 +654,49 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - **本番 TK04 は 2026-11-30 に実施済み**（承認あり）: 3,248,862 ブロックを 31 分で埋め、不一致 0。無作為の 40 ブロックがノードと一致し、`receiptRoot` のないブロックは 0 件。元に戻すための一覧（先に値があった 3,085 個の高さ）は TK04 の `/home/aoi/backup/r36-receiptroot-had.txt`
 - v2 の `receipts_root` が全ブロックで埋まった。直後の夜のバックアップは Block の差分が大きい
 
+## 修正（2026-12-01）: 外部レビューの 9 件
+
+`main`（158fa4d）への外部レビューで 9 件の指摘を受け、同日に直した。本番 TK04 のデータは読み取りだけで確かめ、実害は出ていなかった（未保存のブロック 0、ガスを使った 39,461 ブロックすべてで取引のガスの合計がブロックと一致、成否不明の取引 0、2^53 以上の NFT の ID 0、どのペアにも取り残された LP なし）。
+
+### DEX: ルーターの関数は署名の前に決める・流動性の引き出しは 1 件の取引
+
+- **ルーターの種類は `getRouterKind()`（`lib/dex/hooks.ts`）が、ウォレットに頼む前に 1 回だけ読む**: `WETH()` に答えれば標準の Uniswap V2（`…ETH` の関数、deadline あり）、`WVBC()` に答えればこのプロジェクトの SimpleRouterV2（`…VBC` の関数、deadline なし）。どちらにも答えなければ何も署名させない（推測で送らない）。答えはルーターごとに覚え、失敗は覚えない
+- 以前は `try { writeContract(VBC 用) } catch { writeContract(標準) }` だった。wagmi の `writeContract` は失敗を hook の状態で知らせて例外を投げないので、`catch` には入らない。標準のルーターには、持っていない関数だけが送られていた。**ウォレットの呼び出しを try/catch で出し分けない**
+- Launchpad の「DEX に上場」（`ListOnDexModal.tsx`）も同じ判定を使う（`addLiquidityVBC` を直書きしていた）
+- **流動性の引き出しはルーターの `removeLiquidity` / `removeLiquidityVBC`（標準は `…ETH`）で、1 件の取引で行う**（`useRemoveLiquidity()`）。先に LP トークンをルーターに承認する（`useApproveLPToken()`。引き出す量だけ。承認は何も動かさないので、そこで止めても何も失わない）。最小受取額はプールのリザーブと `totalSupply` から求め、スリッページを引く
+- 以前は「LP をペアに送る」「ペアの `burn()` を呼ぶ」の 2 件に分かれていた。1 件目の確定後に画面を閉じるか 2 件目を拒否すると、LP はペアに残り、次に `burn()` を呼んだ人のものになる。画面を開き直しても途中から再開できなかった。`useTransferLPToPair` / `useBurnLP` と `PAIR_ABI` の `burn` は消した。**2 件に分かれた引き出しを戻さない**
+- 本番のルーター（SimpleRouterV2、検証済み）は `removeLiquidity` と `removeLiquidityVBC` を持ち、`removeLiquidityVBC` は過去に 2 回成功している。ペアは `approve` / `transferFrom` を持つ
+- テスト: `tests/lib/dex-router.test.ts`（ウォレットの代役は、本物と同じく例外を投げない）
+
+### 同期: ブロックは最後に書く・保存済みのチェーンを読むジョブは穴を越えない
+
+- **取引を先に、ブロックを最後に書く**（`replaceBlock()` と一括取り込み）。「ブロックが保存されている」ことが「その取引も保存されている」ことの印になる。以前はブロックが先で、2 つの書き込みの間で失敗するとブロックだけが残り、次の試行は「ハッシュが同じなので済み」として取引を入れなかった
+- **保存済みのチェーンを読むジョブ**（ログ・内部取引・VRC-1155・richlist）**は、保存されていないブロックを越えない**: 範囲は `nextStoredRange()`（`lib/sync/range-scan.ts`。中身は `storedRange()`）が決める。位置の次のブロックから、保存が連続しているところまで。その先頭が未保存なら何もしない（10 分続いたら警告を 1 行）。履歴の始まりは config.json の `startBlock`（既定 0）
+  - 以前の上限は「保存済みの先端 − 確定数 − 1」だった。先端より下がそろっているとは限らない: `syncAll: false` ではリスナーが先端を保存しながら履歴を埋め戻すし、一括取り込みはノードが返さなかったブロックを飛ばす。その範囲を「取引なし」で完了扱いにし、あとから入った取引のログ・内部取引を二度と読まなかった
+  - 既定の `syncAll: true` では、起動のたびに全範囲を先に確かめてからリスナーを始める（本番と TK01 はこの設定。TK01 で 337 万ブロックの確認に 22 秒）。この流れでは先端の下に穴ができにくく、指摘の状態は主に `syncAll: false` で起きる
+  - `tests/` で索引器を通すときは、ブロックを連続して入れる（飛び飛びのブロックでは進まない）
+- **埋め戻しは、最初の未保存ブロックから、全部そろうまで続ける**（`tools/sync.ts` の `prepareSync()` → `fillHistory()`、`firstMissingBlock()`）。以前の `prepareSync()` は「保存済みの先端の次」から始めていて、`syncAll: false` で埋め戻しの途中に再起動すると、先端の下の穴に戻らなかった。`syncAll: true` の全範囲の確認が取りこぼしたブロック（ノードが返さなかった、書き込みに失敗した）も、ここで同じ起動の中で取りに行く（1 分から 10 分まで間隔を伸ばす）。起動時に保存数を 1 回数える（本番で約 1 秒）
+- TK01 で確かめた（2026-12-01）: ブロック 3,375,000〜3,389,999 とその取引 240・ログ 497・内部取引 10 を消して起動し直すと、84 秒で埋め直し、範囲の指紋（ブロック・取引・ログ・内部取引・トークン移動）が消す前と一致した
+- 一括取り込みは、書いたブロックより先に索引器が進んでいたら巻き戻す（`rewindRangeScans()`。普段は何も起きない。古い版が越えた範囲や、手で指定した範囲の取り込みのため）
+- テスト: `tests/sync/reorg.test.ts`、`tests/sync/internal-transactions.test.ts`（`storedRange` / `firstMissingBlock`、穴で止まって埋まれば進む）、`tests/api/logs-instances-balances.test.ts`
+
+### 取引の成否は `transactionOutcome()` で読む
+
+- 保存した `status` は 1（成功）・0（失敗）・それ以外（レシートが取れなかった = 不明）。**API ごとに `=== 1` や `=== 0` で二択にしない**: 取引ページの API は不明を「failed」、v2 は「ok / success」と返していた
+- `/api/tx/[hash]` とアドレスの一覧は `'success' | 'failed' | 'unknown'`（画面は Unknown と表示）。v2 は `status: null`・`result: 'awaiting_internal_transactions'`（Blockscout が、成否を持っていない採掘済みの取引に返す値）。Etherscan 形式は従来どおり `txreceipt_status: ''`
+- テスト: `tests/api/v2-lists.test.ts`、`tests/lib/transaction-utils.test.ts`
+
+### 本番反映時の注意
+- 反映後の最初のトークンのジョブで、VRC-721 の転送（本番は 55 コレクション・1,225 件）が新しい形式（`logIndex` つき）に置き換わる（TK01 では起動から 10 秒で終わり、転送数・保有者・供給量は前後で同じだった）。コレクションごとに全履歴を 1 回読み直す（explorerDB への書き込み。承認が要る。反映前に `tokentransfers` と `tokenholders` を mongodump）。確かめ: 「`tokenId` があり `tokenType` が VRC-1155 でなく `logIndex` のない文書」が 0 件、件数が減っていない（上書きされていた転送があれば増える）
+- 同期の起動時に `📚 Block N is not stored` と出たら、その高さから埋め戻している（本番は穴がないので出ない）
+- DEX の画面は、引き出しのボタンが「Approve LP Tokens」→「Remove Liquidity」の 2 段になる
+
 ## 新機能（2026-11）: イベントログの索引と Blockscout v2 の追加 API
 
 2026-11-28 にユーザーの選択（「エクスプローラーの機能: イベントログの索引と、足りない API を作る」）で追加した。それまで v2 の `tabs-counters` の `logs_count` は null、アドレスのログ・NFT のインスタンス・チェーン全体のトークン移動・残高の履歴の API は無かった。
 
 ### 設計ルール（必ず守る）
-- **イベントログはノードのレシートからだけ作る**（`Log` コレクション、`lib/sync/logs.ts`）。内部取引と同じ範囲索引器（scan_progress `logs`、`lib/sync/range-scan.ts`）: ワーカーのジョブ `logs`（`tools/logs.ts`、常に有効）が確定部分（DB の先端 − `sync.confirmations` − 1）までをブロック範囲ごとに丸ごと置き換える。DB の取引のブロックハッシュとレシートのブロックハッシュが違うブロックからは書かない。レシートの取れない取引は 3 回やり直してから `skipped` に記録して進む
+- **イベントログはノードのレシートからだけ作る**（`Log` コレクション、`lib/sync/logs.ts`）。内部取引と同じ範囲索引器（scan_progress `logs`、`lib/sync/range-scan.ts`）: ワーカーのジョブ `logs`（`tools/logs.ts`、常に有効）が確定部分（DB の先端 − `sync.confirmations` − 1。ただし保存されていないブロックの手前まで。下の「保存済みのチェーンを読むジョブ」）までをブロック範囲ごとに丸ごと置き換える。DB の取引のブロックハッシュとレシートのブロックハッシュが違うブロックからは書かない。レシートの取れない取引は 3 回やり直してから `skipped` に記録して進む
 - `replaceBlock()` は孤児ブロックのログも消し、`rewindRangeScans()` が `logs` も巻き戻す（`RANGE_SCAN_TYPES` に入っている）。範囲索引器が読む取引の取り出し（`loadRangeTransactions()` / `blockTimes()`）は range-scan.ts にまとめた
 - 取引のログ（`/api/v2/transactions/{hash}/logs`）は今までどおりノードのレシートを直接読む（索引の進み具合に関係なく全部出る）。アドレスのログ（`/api/v2/addresses/{hash}/logs`、`topic=` で絞れる）と `logs_count` は `Log` から。ログの項目は `logItem()`（common.ts）だけが作る
 - **チェーン全体のトークン移動**（`/api/v2/token-transfers`、新しい順、`type=ERC-20,ERC-721,ERC-1155`）は `tokentransfers` の `{ timestamp: -1 }` 索引で並べる。hidden のトークンは外す
