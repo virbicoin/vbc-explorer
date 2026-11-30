@@ -58,7 +58,7 @@ A modern, real-time blockchain explorer for any EVM-compatible network built wit
 - **🔍 Decoded Input Data** - Transaction calldata decoded against verified contract ABIs (function signature + arguments)
 - **🛂 Token Approval Checker** - Review and revoke ERC-20 allowances at `/approvals` (BscScan-style, wallet-connected revoke)
 - **💸 Price Tracking** - Live price updates with priority fallback (CoinGecko → CoinMarketCap → Coinpaprika → DEX)
-- **⚡ Real-time Sync** - Live blockchain synchronization with WebSocket support
+- **⚡ Live Updates** - The sync follows the chain head and the pages refresh on their own (the home page asks every 3 seconds)
 - **📱 Responsive Design** - Mobile-first design optimized for all devices
 - **🔗 EIP-3091 Support** - Direct URI redirection for ethereum: links
 - **🔄 DEX (Swap)** - Decentralized token exchange with Uniswap V2 style AMM
@@ -318,7 +318,7 @@ Checked on a fresh install (2026-11-27): with all four parts off, their pages an
 ## 📋 Core Features
 
 ### 🔍 **Advanced Explorer**
-- **Real-time Blockchain Sync** - Live synchronization with WebSocket support
+- **Real-time Blockchain Sync** - The sync follows the chain head; the home page and the lists refresh on their own
 - **Block Explorer** - Detailed block information with transaction lists
 - **Transaction Analytics** - Gas tracking, status monitoring, and transfer analysis
 - **Address Analytics** - Balance history, transaction patterns, and token holdings
@@ -543,7 +543,6 @@ sequenceDiagram
 |    |   |-- tx/              # Transaction details
 |    |   |-- v2/              # Blockscout v2 compatible APIs
 |    |   |-- web3relay/       # Web3 RPC relay
-|    |   |-- ws/              # WebSocket relay
 |    |   |-- route.ts         # Etherscan-compatible API
 |    |-- api-docs/            # API documentation page
 |    |-- components/          # Page-specific components
@@ -1760,7 +1759,7 @@ VirBiCoin (8 VBC, 1 VBC less every 2,100,000 blocks from block 4,200,000, down t
 
 ### Core Statistics APIs
 - `GET /api/stats` - Basic network statistics (blocks, transactions, difficulty)
-- `GET /api/stats-enhanced` - Extended statistics with network hashrate and mining data
+- `GET /api/stats?enhanced=true` - Extended statistics with network hashrate and mining data
 - `GET /api/stats/gas` - Gas price tracker (slow/standard/fast/instant tiers)
 - `GET /api/stats/daily` - Daily statistics (transactions, blocks, gas) with period parameter
 
@@ -1777,16 +1776,14 @@ VirBiCoin (8 VBC, 1 VBC less every 2,100,000 blocks from block 4,200,000, down t
 - `GET /api/address/[address]/type` - Check if address is token, contract, or wallet
 
 ### Blockchain Data APIs
-- `GET /api/blocks` - Latest 15 blocks with pagination
-- `GET /api/blocks/[number]` - Specific block details by number
-- `GET /api/transactions` - Latest 15 transactions 
-- `GET /api/transactions/[txhash]` - Transaction details by hash
-- `GET /api/tx/[hash]` - Alternative transaction endpoint
+- `GET /api/blocks` - Blocks, newest first (`page`, `limit`), each with its transaction count
+- `GET /api/block/[number]` - One block with its transactions, read from the node
+- `GET /api/transactions` - Transactions, newest first (`page`, `limit`)
+- `GET /api/tx/[hash]` - Transaction details by hash
 - `GET /api/blockheight` - Current blockchain height
 
 ### Address and Account APIs
 - `GET /api/address/[address]` - Address details, balance, and transaction history
-- `GET /api/accounts/[address]` - Account information and metadata
 - `GET /api/richlist?page=1&limit=50` - Wealth distribution and top addresses
 
 ### Token and NFT APIs
@@ -1883,11 +1880,11 @@ curl -X POST "https://explorer.example.com/api/contract/verify" \
 ### Utility APIs
 - `POST /api/web3relay` - Web3 RPC relay for blockchain queries
 
-### WebSocket Endpoints
-- `ws://localhost:3000/api/ws` - Real-time updates
+### Live Updates
+- `GET /api/realtime` - The latest block number with the newest 10 blocks and transactions (the home page asks every 3 seconds). There is no WebSocket endpoint: the pages poll
 
 ### Enhanced Statistics Response
-`GET /api/stats-enhanced` returns:
+`GET /api/stats?enhanced=true` returns:
 ```json
 {
   "latestBlock": 215221,
@@ -1904,12 +1901,8 @@ curl -X POST "https://explorer.example.com/api/contract/verify" \
 
 ## Advanced Features
 
-### Real-time WebSocket Support
-The system supports WebSocket connections for real-time updates:
-- Block notifications
-- Transaction confirmations
-- Network statistics updates
-- NFT transfer notifications
+### Live Updates
+The pages refresh by asking the API again: the home page every 3 seconds (`/api/realtime`), the block list every 5, pending transactions every 5, the transaction list and the statistics every 30. Blocks arrive about every 13 seconds on VirBiCoin, so a new block shows within a few seconds of being stored. The explorer has no WebSocket server; `next start` serves everything on one port.
 
 ### NFT Support
 Complete NFT functionality:

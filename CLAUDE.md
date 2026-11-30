@@ -84,7 +84,6 @@ app/                    # Next.js App Router のページと API ルート
     tx/                 # トランザクション詳細
     v2/                 # Blockscout v2 互換 API
     web3relay/          # Web3 RPC リレー
-    ws/                 # WebSocket リレー
     route.ts            # Etherscan 互換 API
   api-docs/             # API ドキュメントページ
   components/           # ページ固有のコンポーネント
@@ -579,6 +578,14 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - ジョブも同じ判定に従う: 切った機能のジョブ（richlist、DEX だけの価格）はワーカーが起動しない（`planJobs()`）。動いているジョブの中では `getFeatures()` で処理を飛ばす（`tokens` の Launchpad 同期と LP 同期、`price` の DEX 価格とスワップ同期）
 - richlist を切ると `Account`（残高）が作られない。`/api/v2/stats` の `total_addresses` は null、`listaccounts` は空、ホームの集計（`lib/stats.ts`）は最近の取引から数える。`loadAddressFacts()` のコントラクト判定は Contract と tokens で足りる
 - テスト: `tests/lib/features.test.ts`（判定、proxy の 404 と通過、サイトマップ）、`tests/api/v2-blocks-stats.test.ts`（richlist なしの `total_addresses`）
+
+## 判断（2026-11-30）: ライブ更新はポーリングのまま、WebSocket は作らない
+
+- 画面はすでに自分で更新している: ホームは 3 秒ごとに `/api/realtime`、ブロック一覧と保留中の取引は 5 秒、取引一覧と統計は 30 秒。ブロック間隔は約 13 秒なので、新しいブロックは保存から数秒で出る
+- `next start` は route handler で WebSocket を受けられない。作るなら独自サーバーか、worker に別ポートを開けて nginx に `location` を足すことになり、「pm2 のアプリ 1 つ・ポート 1 つ」の構成が崩れる
+- Blockscout 形式のソケット（Phoenix channels）を使う連携先は確認できていない（ウォレット・DefiLlama・GeckoTerminal・CoinGecko は REST）
+- README には「WebSocket 対応」「`ws://localhost:3000/api/ws`」と書かれていたが、そういうエンドポイントは無かった。記述を実態（ポーリング）に直した
+- 連携先や利用者から要望が出たら、まず route handler で書ける SSE を検討する
 
 ## 修正（2026-11-30）: 古いブロックの receiptRoot・ブロック一覧の取引数
 
