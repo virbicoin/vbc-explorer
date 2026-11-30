@@ -371,6 +371,7 @@ const priceData = await getNativePrice();
 - 画面は次のブロックに効くルールを使う（`depositTermsAt()`、`app/bridge/lib/config.ts`）。最小額未満では送信できず、届く額（預けた額 − 手数料）を表示する。自動変換の見積もりと `minOut` も、手数料を引いた額で計算する（リモート側の実行コントラクトに届くのはその額）
 - まだ始まっていないルールは、開始ブロックとおよその時期（`network.blockTime` から）を添えて入力欄の下に予告する（`upcomingDepositTerms()`）。先に config.json に入れておけば、利用者は開始前に知ることができる
 - 値はブリッジ側の設定と同じブロック・同じ額にする。ずれると、画面の表示と実際に届く額が食い違う
+- 本番 TK04 には 2026-12-01 00:58 に反映済み（r39、承認あり）。config.json の VBC → BSC の経路に `depositTerms: [{ fromBlock: 3453000, min: "100", fee: "10" }]` を入れた（前の版は `config.json.bak-20261201-r39`）。`/api/config/client` の差はこの 1 項目だけで、ブリッジ画面には開始前の予告が出ている
 - テスト: `tests/lib/bridge-terms.test.ts`
 
 ### DEX 価格セキュリティ
