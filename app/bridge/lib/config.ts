@@ -208,6 +208,40 @@ export function depositTermsAt(
   return current;
 }
 
+/**
+ * How long before a rule starts the form already holds deposits to it. A deposit is mined some
+ * time after the form checked it (the wallet prompt stays open, the transaction waits), and the
+ * relayer goes by the block the deposit was mined in, not by what the form showed.
+ */
+export const DEPOSIT_TERMS_MARGIN_SECONDS = 3600;
+
+/**
+ * The minimum and fee the form holds a deposit to at `blockNumber` (the height it last read):
+ * the largest minimum and the largest fee among the rule of the next block and every rule that
+ * starts within `marginBlocks` after it. A deposit the form lets through is then relayed whichever
+ * of those blocks it is mined in, for at least the amount the form showed. `blockNumber`
+ * undefined (height not read yet): the largest of all rules.
+ *
+ * The form used to go by the rule of the next block alone. Just before a higher minimum started
+ * it let a smaller deposit through, the deposit was mined after the change, and the relayer did
+ * not relay it: the vault had taken the coins and nothing arrived on the other chain.
+ */
+export function depositTermsForForm(
+  terms: DepositTerms[],
+  blockNumber: number | undefined,
+  marginBlocks: number
+): { min: bigint; fee: bigint } {
+  const next = blockNumber === undefined ? 0 : blockNumber + 1;
+  const last = blockNumber === undefined ? Number.MAX_SAFE_INTEGER : next + marginBlocks;
+  let { min, fee } = depositTermsAt(terms, next);
+  for (const rule of terms) {
+    if (rule.fromBlock <= next || rule.fromBlock > last) continue;
+    if (rule.min > min) min = rule.min;
+    if (rule.fee > fee) fee = rule.fee;
+  }
+  return { min, fee };
+}
+
 function normalizeSwap(r?: RawSwap): RemoteSwap | undefined {
   if (!r?.router || !r.wrappedNative || !Array.isArray(r.outputs)) return undefined;
   const outputs: SwapOutput[] = r.outputs

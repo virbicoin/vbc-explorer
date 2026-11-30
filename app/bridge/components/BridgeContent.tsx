@@ -19,7 +19,8 @@ import {
   LOCKSWAP_ABI,
   ROUTER_ABI,
   VAULT_ABI,
-  depositTermsAt,
+  DEPOSIT_TERMS_MARGIN_SECONDS,
+  depositTermsForForm,
   upcomingDepositTerms,
 } from '../lib/config';
 import { useBridge } from './BridgeProvider';
@@ -138,17 +139,19 @@ export function BridgeContent() {
   }, [amount, decimals]);
 
   // ---- The relayer's terms for a deposit: a minimum and a fee (config: route.depositTerms) ----
-  // A deposit sent now is mined in a later block, so the rule of the next block applies. Until
-  // the height is known, the newest rule is the best guess.
+  // A deposit sent now is mined in a later block, and the relayer goes by that block. So the form
+  // holds it to the rule of the next block and to every rule that starts within the next hour.
   const { data: sourceBlock } = useBlockNumber({
     chainId: source.chainId,
     query: { enabled: route.depositTerms.length > 0, refetchInterval: 15000 },
   });
+  const termsMarginBlocks = Math.ceil(DEPOSIT_TERMS_MARGIN_SECONDS / source.blockTime);
   const terms =
     direction === 'deposit'
-      ? depositTermsAt(
+      ? depositTermsForForm(
           route.depositTerms,
-          sourceBlock === undefined ? Number.MAX_SAFE_INTEGER : Number(sourceBlock) + 1
+          sourceBlock === undefined ? undefined : Number(sourceBlock),
+          termsMarginBlocks
         )
       : { min: 0n, fee: 0n };
   const belowMinimum = amountWei > 0n && amountWei < terms.min;
@@ -161,6 +164,11 @@ export function BridgeContent() {
     direction === 'deposit' && sourceBlock !== undefined
       ? upcomingDepositTerms(route.depositTerms, Number(sourceBlock) + 1)
       : null;
+  // the form already holds deposits to them: one sent now may be mined after they start
+  const upcomingApplies =
+    !!upcoming &&
+    sourceBlock !== undefined &&
+    upcoming.fromBlock <= Number(sourceBlock) + 1 + termsMarginBlocks;
   const upcomingIn = (() => {
     if (!upcoming || sourceBlock === undefined) return '';
     const seconds = (upcoming.fromBlock - Number(sourceBlock)) * source.blockTime;
@@ -450,6 +458,8 @@ export function BridgeContent() {
                     .filter(Boolean)
                     .join(' · ')
                 : 'no minimum and no bridge fee'}
+              {upcomingApplies &&
+                '. A deposit sent now may be mined after that block, so the form already holds it to the stricter of the two.'}
             </div>
           )}
         </div>
