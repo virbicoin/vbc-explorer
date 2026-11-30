@@ -654,6 +654,29 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - **本番 TK04 は 2026-11-30 に実施済み**（承認あり）: 3,248,862 ブロックを 31 分で埋め、不一致 0。無作為の 40 ブロックがノードと一致し、`receiptRoot` のないブロックは 0 件。元に戻すための一覧（先に値があった 3,085 個の高さ）は TK04 の `/home/aoi/backup/r36-receiptroot-had.txt`
 - v2 の `receipts_root` が全ブロックで埋まった。直後の夜のバックアップは Block の差分が大きい
 
+## 新機能（2026-12-01）: コントラクトの読み書きをブラウザから（/contract/interact）
+
+ユーザーの依頼（「MetaMask から管理の取引を送る画面を作ってください」）で、それまで読み取り専用・ABI の貼り付け必須だった `/contract/interact` を作り直した。BSC では BscScan の Write Contract を使うので、VirBiCoin 側でも同じ形（どのコントラクトにも使える汎用の画面）にした。マルチシグ専用の画面は作っていない。
+
+### 設計ルール（必ず守る）
+- **画面はサーバーを通さない**: 読み取りはブラウザからノード（wagmi の public client）へ、書き込みは接続したウォレットへ。サーバーの `/api/contract/interact`（固定の読み取り関数だけを呼ぶ）は API の利用者のために残してあるが、この画面は使わない
+- **ABI は検証済みコントラクトなら自動で読む**（`/api?module=contract&action=getsourcecode`）。未検証のときだけ貼り付け欄を出す
+- **書き込みは、先に接続中のアカウントでノードに試してから（`simulateContract`）ウォレットに頼む。** 失敗する呼び出しは、コントラクトの理由（`already confirmed`・`not owner`・`not executable` など）を出して、署名を求めない
+- 入力欄の値は `lib/contract/abi-input.ts` の `parseAbiArgument()` で型に合わせる（address・整数・bool・bytes・string はそのまま、配列とタプルは JSON。範囲外や形の違う値は送らずにその欄の説明を出す）。表示は `formatAbiValue()`（整数は 10 進）
+- **呼び出しデータ（bytes）は、相手が検証済みなら関数の形で見せる**（`describeCalldata()`）: 読み取り結果に address と bytes が並んでいれば「その address への呼び出し」として表示し、address と bytes の両方を引数に取る書き込み（マルチシグの `submitTransaction(destination, value, data)`）では、宛先の関数を選んで bytes を組み立てられる（`encodeCall()`）
+- 古典的なマルチシグの形（`transactions(uint256)` が宛先と呼び出しデータを返す）のコントラクトでは、`transactionId` という名前の引数の欄の下に、その取引が何を呼ぶかと実行済みかを出す（確認・実行の前に中身が分かる）。未実行（`executed` が false）の取引は、ノードで「そのコントラクトから宛先への呼び出し」として試し（`eth_call`、from はそのコントラクト）、通るか・失敗の理由を出す。特定のコントラクトのアドレスや名前はコードに書かない
+- **採掘されたら、レシートのイベントを出す**（`describeLog()`。発行元が検証済みならその ABI、このコントラクト自身なら読み込んだ ABI で読む）。「Succeeded」だけで終わらせない: この種のマルチシグの実行は、内側の呼び出しが失敗しても自分の取引は成功し、`ExecutionFailure` のイベントだけで知らせる（ブリッジの MultiSigTimelock の `_execute()` がそう）。頼んだことが行われたかはイベントで分かる
+- リンクで関数と引数を指定できる: `/contract/interact?address=<アドレス>&method=<名前か name(type,…) かセレクタ>&args=<カンマ区切り>`（配列・タプルは指定できない）。**リンクから入った値には、書き込みの関数で注意書きを出す**（信頼されているドメインのリンクで `approve(攻撃者, 無制限)` を入力済みにして開かせる手口があるため。リンクだけで署名までは進まない: ウォレットの接続、Write、ウォレットでの承認が要る）
+- テスト: `tests/contract/abi-input.test.ts`。画面は TK01 で、読み取り専用の代役ウォレット（`eth_sendTransaction` を記録して断る）で確かめる。TK01 には本番と同じマルチシグと金庫の検証済み情報を入れてある（本番の `getsourcecode` の内容を TK01 の `verifysourcecode` に送った）
+
+### TK01 で確かめたこと（2026-12-01、ブリッジのマルチシグ `0x5274…`）
+- 開くと「Verified · MultiSigTimelock」、Read 16・Write 9。`transactions(7)` の結果に「Calls VBCBridgeVault ← addValidator(0x04fC…)」
+- `confirmTransaction` に 7 を入れると「Transaction 7 (not executed yet): … addValidator(…)」。まだ確認していない owner のアドレスでは、ウォレットに `confirmTransaction(7)` の 1 件だけを頼む。確認済みの owner は `already confirmed`、owner でないアドレスは `not owner`、待ち時間内の実行は `not executable` と出て、どれもウォレットには何も頼まない
+- `submitTransaction` に金庫のアドレスを入れると金庫の関数を選べ、`setThreshold(3)` を選ぶと bytes が入り「Calls VBCBridgeVault ← setThreshold(3)」と出る
+- 未実行の 7・8・9 は「Tried now, this call succeeds.」、実行済みの 3 には試した結果を出さない。ノードの応答を revert に差し替えると「Tried now, this call fails: Execution reverted with reason: …」と赤で出る
+- 採掘後の表示は、代役ウォレットに過去の取引のハッシュを返させて確かめた: 過去の `executeTransaction(3)` で「VBCBridgeVault: ThresholdChanged(threshold: 4)」「MultiSigTimelock: Execution(transactionId: 3)」
+- 過去の実行 7 件のガスは 43,891〜95,241 で、ノードの見積もりそのままの上限で内側の呼び出しまで通っている。見積もりは「外側の取引が失敗しない最小のガス」なので、内側の呼び出しがずっと大きい（必要なガスが、外側の失敗時の後始末の約 63 倍を超える。数十万ガス）と「内側はガス切れ・外側は成功」の値になりうる。そのときもイベントに `ExecutionFailure` と出て、ガスの上限を上げてやり直せる
+
 ## 修正（2026-12-01）: 外部レビューの 9 件
 
 `main`（158fa4d）への外部レビューで 9 件の指摘を受け、同日に直した。本番 TK04 のデータは読み取りだけで確かめ、実害は出ていなかった（未保存のブロック 0、ガスを使った 39,461 ブロックすべてで取引のガスの合計がブロックと一致、成否不明の取引 0、2^53 以上の NFT の ID 0、どのペアにも取り残された LP なし）。
