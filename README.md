@@ -336,7 +336,7 @@ Checked on a fresh install (2026-11-27): with all four parts off, their pages an
 
 ### 🛡️ **Smart Contract Features**  
 - **Contract Verification** - Solidity source code verification and publishing
-- **Contract Interaction** - Direct smart contract interaction interface
+- **Contract Interaction** - Read and write any contract from the browser (`/contract/interact?address=…`): the functions of a verified contract are listed without pasting an ABI, reads go to the node, writes are signed in the connected wallet after the call was tried against the node (a call that would revert says why before the wallet is asked). Call data is shown as the function it calls when the target is verified, and can be built from a function of the target, which makes the classic multisig wallets usable: an owner sees what transaction 7 does, and whether its call succeeds when tried now, before confirming or executing it. Once a write is mined, the page lists the events it emitted (a multisig wallet may succeed while reporting, with an event, that the call it made failed). A link can name the function and its arguments (`&method=confirmTransaction&args=7`); values that came from a link are marked as such
 - **Bytecode Analysis** - Contract bytecode inspection and analysis
 - **ABI Support** - Automatic ABI detection and function calling
 
@@ -931,7 +931,7 @@ The public JSON-RPC hostnames are fronted by nginx. [docs/njs/rpc-filter.js](doc
 - ✅ **Reorg-aware sync** - orphaned blocks are replaced, transactions upserted by hash; `repair-chain` verifies the stored chain
 - ✅ **Security Headers** - X-Content-Type-Options, X-Frame-Options, X-XSS-Protection
 - ✅ **ReDoS Protection** - Safe RegExp patterns with input sanitization
-- ✅ **Method Whitelist** - Contract interaction limited to read-only methods
+- ✅ **Method Whitelist** - The server-side `/api/contract/interact` only calls a fixed list of read-only methods; the contract interaction page does not go through the server (reads go to the node, writes to the visitor's own wallet)
 - ✅ **Content-Type Validation** - API endpoints validate request content types
 
 For detailed security information, see [SECURITY.md](SECURITY.md).
