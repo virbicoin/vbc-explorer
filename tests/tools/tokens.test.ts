@@ -72,15 +72,26 @@ vi.mock('@/lib/web3/provider', async (original) => ({
   }),
 }));
 
-// a plain block explorer (no DEX, no Launchpad) with two confirmations, whatever config.json says
+// a plain block explorer (no DEX, no Launchpad) with two confirmations, whatever config.json says;
+// one test gives it a DEX factory. main() first loads the DEX settings from the chain through a
+// CommonJS require this test runner cannot follow, so its first look at the features sees no DEX
+const dex = vi.hoisted(() => ({ factory: '', looks: 0 }));
 vi.mock('@/lib/config', async (original) => {
   const actual = await original<typeof import('@/lib/config')>();
-  const config = { ...actual.readConfig(), quiet: true, sync: { confirmations: 2 } };
+  const base = { ...actual.readConfig(), quiet: true, sync: { confirmations: 2 } };
+  const config = () => ({
+    ...base,
+    dex: dex.factory ? { enabled: true, factory: dex.factory } : undefined,
+  });
   return {
     ...actual,
-    readConfig: () => config,
-    loadConfig: () => config,
-    getFeatures: () => ({ ...actual.getFeatures(), dex: false, launchpad: false }),
+    readConfig: config,
+    loadConfig: config,
+    getFeatures: () => ({
+      ...actual.getFeatures(),
+      dex: dex.factory !== '' && dex.looks++ > 0,
+      launchpad: false,
+    }),
   };
 });
 
@@ -333,7 +344,7 @@ describe('npm run tokens -- --once', () => {
     expect((await tokenAt(NFT))?.transfersScannedTo).toBe(37);
   });
 
-  it('ranks the holders and sets the supply: what holders have, or the tokens minted', async () => {
+  it('ranks the holders and sets the supply: what holders have, or the NFT ids that exist', async () => {
     await run('--once');
     expect(await holdersOf(COIN)).toEqual([
       { holderAddress: ALICE, balance: '749999', percentage: 74.99, rank: 1 },
@@ -350,7 +361,8 @@ describe('npm run tokens -- --once', () => {
       { holderAddress: ALICE, balance: '1', percentage: 50, rank: 1 },
       { holderAddress: BOB, balance: '1', percentage: 50, rank: 2 },
     ]);
-    expect(await tokenAt(NFT)).toMatchObject({ supply: '3', totalSupply: '3', holders: 2 });
+    // three minted, id 3 burned
+    expect(await tokenAt(NFT)).toMatchObject({ supply: '2', totalSupply: '2', holders: 2 });
     // no transfers: nothing to compute
     expect(await holdersOf(NFT_BY_URI)).toEqual([]);
   });
@@ -409,7 +421,7 @@ describe('npm run tokens -- --once', () => {
     expect((await holdersOf(NFT)).map((holder) => holder.holderAddress).sort()).toEqual(
       [BOB, DEAD].sort()
     );
-    expect((await tokenAt(NFT))?.holders).toBe(1);
+    expect(await tokenAt(NFT)).toMatchObject({ holders: 1, supply: '1' });
   });
 
   it("reads on from each token's marker and drops a holder who sold everything", async () => {
@@ -506,6 +518,60 @@ describe('npm run tokens -- --once', () => {
   });
 });
 
+describe('pairs of the DEX factory', () => {
+  it('stores a pair the same way whether the factory list or its creation is seen first', async () => {
+    // (the tool remembers per process which created contracts it has looked at: fresh addresses)
+    const FIRST_PAIR = pad('9a14');
+    const SECOND_PAIR = pad('9a15');
+    for (const address of [FIRST_PAIR, SECOND_PAIR]) {
+      chain.set(`${address}.name`, 'Simple LP Token V2');
+      chain.set(`${address}.symbol`, 'SLP-V2');
+      chain.set(`${address}.decimals`, 18);
+      chain.set(`${address}.totalSupply`, 1022n);
+      chain.set(`${address}.token0`, WRAPPED);
+      chain.set(`${address}.token1`, COIN);
+    }
+    chain.set(`${WRAPPED}.symbol`, 'WETH');
+    // the first pair is found through its creation by the factory, the second through the factory's list
+    await InternalTransaction.collection.insertOne({
+      transactionHash: txHash(41),
+      index: 1,
+      traceAddress: [0],
+      from: FACTORY,
+      createdContract: FIRST_PAIR,
+      reverted: false,
+      blockNumber: 20,
+    });
+    await run('--once');
+    dex.factory = FACTORY;
+    dex.looks = 0;
+    chain.set(`${FACTORY}.allPairsLength`, 2n);
+    chain.set(`${FACTORY}.allPairs`, SECOND_PAIR);
+    try {
+      await run('--sync-lp-tokens');
+    } finally {
+      dex.factory = '';
+    }
+    const strip = ({
+      _id,
+      address,
+      createdAt,
+      updatedAt,
+      transfersScannedTo,
+      ...rest
+    }: Record<string, unknown>) => rest;
+    const first = strip((await tokenAt(FIRST_PAIR)) ?? {});
+    const second = strip((await tokenAt(SECOND_PAIR)) ?? {});
+    expect(first).toMatchObject({
+      type: 'LP',
+      name: 'WETH-COIN LP',
+      symbol: 'WETH-COIN',
+      supply: '1022',
+    });
+    expect(second).toEqual(first);
+  });
+});
+
 describe('one-off runs', () => {
   it('--update-single reads a token as what it is', async () => {
     await run('--once');
@@ -572,7 +638,7 @@ describe('one-off runs', () => {
     await run('--recompute-holders');
     expect(await holdersOf(COIN)).toHaveLength(3);
     expect(await tokenAt(COIN)).toMatchObject({ holders: 3, supply: '1234567' });
-    expect(await tokenAt(NFT)).toMatchObject({ holders: 2, supply: '3' });
+    expect(await tokenAt(NFT)).toMatchObject({ holders: 2, supply: '2' });
     // without stored transfers there is nothing to compute from: left as it is
     expect(await tokenAt(SEEDED)).toMatchObject({ holders: 1, supply: '500' });
     expect(await holdersOf(SEEDED)).toHaveLength(1);

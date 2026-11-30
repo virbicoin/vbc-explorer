@@ -37,7 +37,7 @@ import { loadConfig, getFeatures } from '../lib/config';
 import { ERC_CODES, ERC721_INTERFACE_ID } from '../lib/contract/erc';
 import { syncLaunchpadTokens } from '../lib/launchpad/sync';
 import { hiddenFields } from '../lib/security/display-name';
-import { DEAD_ADDR, ZERO_ADDR } from '../lib/services/nft.service';
+import { calculateNftOwnership, DEAD_ADDR, ZERO_ADDR } from '../lib/services/nft.service';
 import {
   createErc1155Node,
   syncErc1155ToConfirmedHead,
@@ -251,9 +251,10 @@ async function storeSupply(address: string): Promise<void> {
 
 /**
  * Holders, holder count and supply of a token from its stored transfers. A VRC-721 transfer
- * moves one token; its supply is the number of tokens minted. For a fungible token the sum of
- * what its holders have is stored until storeSupply() has the contract's answer. The dead address
- * keeps its row (it does hold the tokens) but is not counted as a holder, as the pages show it.
+ * moves one token; the supply of a collection is the number of ids that exist now. For a fungible
+ * token the sum of what its holders have is stored until storeSupply() has the contract's answer.
+ * The dead address keeps its row (it does hold the tokens) but is not counted as a holder, as the
+ * pages show it.
  */
 async function recomputeHolders(address: string, kind: Kind): Promise<void> {
   const db = requireDb();
@@ -267,7 +268,13 @@ async function recomputeHolders(address: string, kind: Kind): Promise<void> {
           logIndex: { $exists: true },
         })
   )
-    .project<{ from: string; to: string; value?: string }>({ from: 1, to: 1, value: 1, _id: 0 })
+    .project<{ from: string; to: string; value?: string; tokenId?: number }>({
+      from: 1,
+      to: 1,
+      value: 1,
+      tokenId: 1,
+      _id: 0,
+    })
     .toArray();
 
   const balances = new Map<string, bigint>();
@@ -304,9 +311,9 @@ async function recomputeHolders(address: string, kind: Kind): Promise<void> {
     tokenAddress: address,
     holderAddress: { $nin: holders.map((holder) => holder.holderAddress) },
   });
-  const supply = String(
-    kind === 'nft' ? transfers.filter((transfer) => transfer.from === ZERO_ADDR).length : total
-  );
+  // an NFT collection's supply is the ids that exist now (the rule of the token pages: the last
+  // receiver of an id is no burn address), not every id ever minted
+  const supply = String(kind === 'nft' ? calculateNftOwnership(transfers).totalSupply : total);
   const counted = holders.filter((holder) => holder.holderAddress !== DEAD_ADDR).length;
   await db
     .collection('tokens')
@@ -513,13 +520,7 @@ async function adoptContractsCreatedByContracts(): Promise<void> {
     try {
       if ((await registerTokenContract(address, blockNumber, known)) !== 'created') continue;
       registered++;
-      const pair = await pairName(address);
-      if (pair) {
-        await Token.updateOne(
-          { address },
-          { $set: { type: 'LP', ...pair, ...hiddenFields(pair) } }
-        );
-      }
+      await markPair(address);
     } catch (error) {
       console.warn(`⚠️ Could not check ${address} (created by a contract):`, message(error));
     }
@@ -545,7 +546,18 @@ async function pairName(pair: string): Promise<{ name: string; symbol: string } 
   return { name: `${symbol0}-${symbol1} LP`, symbol: `${symbol0}-${symbol1}` };
 }
 
-/** Registers the pairs of the DEX factory as LP tokens named after their two tokens. */
+/** A pair contract (token0 / token1) is an LP token named after its two tokens. */
+async function markPair(address: string): Promise<void> {
+  const pair = await pairName(address);
+  if (pair) {
+    await Token.updateOne({ address }, { $set: { type: 'LP', ...pair, ...hiddenFields(pair) } });
+  }
+}
+
+/**
+ * Registers the pairs of the DEX factory as LP tokens named after their two tokens: the same
+ * record whether this job, the token scan or adoptContractsCreatedByContracts() finds a pair first.
+ */
 async function syncLpTokens(): Promise<void> {
   try {
     const factory = loadConfig().dex?.factory;
@@ -572,30 +584,10 @@ async function syncLpTokens(): Promise<void> {
           if (pair) await Token.updateOne({ address }, { $set: pair });
           continue;
         }
-        const [decimals, totalSupply] = await Promise.all([
-          read(address, 'decimals'),
-          read(address, 'totalSupply'),
-        ]);
-        const pair = (await pairName(address)) ?? { name: 'LP Token', symbol: 'LP' };
-        await requireDb()
-          .collection('tokens')
-          .updateOne(
-            { address },
-            {
-              $set: {
-                address,
-                ...pair,
-                decimals: Number(decimals),
-                totalSupply: String(totalSupply),
-                type: 'LP',
-                holders: 0,
-                verified: true,
-                ...hiddenFields(pair),
-              },
-            },
-            { upsert: true }
-          );
-        console.log(`✅ Registered LP token: ${pair.symbol} (${address})`);
+        if ((await registerTokenContract(address, 0, new Set())) === 'created') {
+          await markPair(address);
+          console.log(`✅ Registered LP token: ${address}`);
+        }
       } catch (error) {
         console.error(`❌ Error processing pair ${index}:`, message(error));
       }

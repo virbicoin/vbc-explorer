@@ -36,12 +36,15 @@ export interface HolderTokenIds {
 }
 
 /**
- * Calculate NFT ownership from transfer history
+ * Calculate NFT ownership from transfer history: the owner of an id is its last receiver, and an
+ * id sent to a burn address no longer exists. Only `tokenId` and `to` are read.
  *
- * @param transfers - Array of token transfers sorted by timestamp (ascending)
+ * @param transfers - Array of token transfers, oldest first
  * @returns TokenOwnershipResult with ownership map, supply count, and items array
  */
-export function calculateNftOwnership(transfers: TokenTransfer[]): TokenOwnershipResult {
+export function calculateNftOwnership(
+  transfers: Array<Pick<TokenTransfer, 'to'> & { tokenId?: number | null }>
+): TokenOwnershipResult {
   const ownership = new Map<number, string>();
 
   for (const transfer of transfers) {
