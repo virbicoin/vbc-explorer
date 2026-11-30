@@ -7,8 +7,9 @@ import {
   useWaitForTransactionReceipt,
   useAccount,
   useBalance,
+  usePublicClient,
 } from 'wagmi';
-import { parseEther, formatEther, formatUnits, parseUnits, type Address } from 'viem';
+import { parseEther, formatEther, formatUnits, parseUnits, parseAbi, type Address } from 'viem';
 import {
   getDexContracts,
   ROUTER_ABI,
@@ -333,12 +334,65 @@ export function useApproveToken() {
   return { approve, hash, isPending, isConfirming, isSuccess, error };
 }
 
+// A standard Uniswap V2 router (it answers WETH(); its methods are named ...ETH and take a
+// deadline) or this project's SimpleRouterV2 (it answers WVBC(); its methods are named ...VBC and
+// take no deadline). Asked once per router, before anything is signed.
+//
+// The methods used to be tried in turn (`try { write(simple) } catch { write(standard) }`), but the
+// wallet hook reports a failed call through its state and never throws, so the fallback was never
+// reached: a standard router only ever received the method it does not have.
+export type RouterKind = 'standard' | 'simple';
+
+type RouterReader = {
+  readContract: (args: {
+    address: Address;
+    abi: typeof ROUTER_KIND_ABI;
+    functionName: 'WETH' | 'WVBC';
+  }) => Promise<unknown>;
+};
+
+const ROUTER_KIND_ABI = parseAbi([
+  'function WETH() view returns (address)',
+  'function WVBC() view returns (address)',
+]);
+const routerKinds = new Map<string, Promise<RouterKind>>();
+
+export function getRouterKind(client: RouterReader | undefined, router: Address) {
+  const key = router.toLowerCase();
+  const known = routerKinds.get(key);
+  if (known) return known;
+
+  const answers = (functionName: 'WETH' | 'WVBC') =>
+    client!.readContract({ address: router, abi: ROUTER_KIND_ABI, functionName }).then(
+      () => true,
+      () => false
+    );
+  const kind = (async (): Promise<RouterKind> => {
+    if (!client) throw new Error('No connection to the chain: the router could not be asked');
+    if (await answers('WETH')) return 'standard';
+    if (await answers('WVBC')) return 'simple';
+    // neither answered: the node is unreachable or this is another kind of router. Nothing is
+    // signed on a guess.
+    throw new Error(`The router ${router} answered neither WETH() nor WVBC()`);
+  })();
+  routerKinds.set(key, kind);
+  // a failed question is asked again the next time
+  kind.catch(() => routerKinds.delete(key));
+  return kind;
+}
+
+const routerDeadline = () => BigInt(Math.floor(Date.now() / 1000) + 60 * 20); // 20 minutes
+
+function useRouter() {
+  const client = usePublicClient();
+  const { router } = getDexContracts();
+  return { router, isStandard: async () => (await getRouterKind(client, router)) === 'standard' };
+}
+
 export function useSwap() {
   const { writeContract, data: hash, isPending, error } = useWriteContract();
   const { isLoading: isConfirming, isSuccess } = useWaitForTransactionReceipt({ hash });
-  const contracts = getDexContracts();
-
-  const deadline = () => BigInt(Math.floor(Date.now() / 1000) + 60 * 20); // 20 minutes
+  const { router, isStandard } = useRouter();
 
   // Native -> Token (ETH/VBC/BNB -> Token)
   const swapNativeForTokens = async (
@@ -347,25 +401,22 @@ export function useSwap() {
     path: Address[],
     to: Address
   ) => {
-    try {
-      // VirBiCoin-style router
-      return await writeContract({
-        address: contracts.router,
-        abi: ROUTER_ABI,
-        functionName: 'swapExactVBCForTokens',
-        args: [amountOutMin, path, to],
-        value: amountIn,
-      });
-    } catch {
-      // Standard UniswapV2 (with deadline)
+    if (await isStandard()) {
       return writeContract({
-        address: contracts.router,
+        address: router,
         abi: ROUTER_ABI,
         functionName: 'swapExactETHForTokens',
-        args: [amountOutMin, path, to, deadline()],
+        args: [amountOutMin, path, to, routerDeadline()],
         value: amountIn,
       });
     }
+    return writeContract({
+      address: router,
+      abi: ROUTER_ABI,
+      functionName: 'swapExactVBCForTokens',
+      args: [amountOutMin, path, to],
+      value: amountIn,
+    });
   };
 
   // Token -> Native (Token -> ETH/VBC/BNB)
@@ -375,23 +426,20 @@ export function useSwap() {
     path: Address[],
     to: Address
   ) => {
-    try {
-      // VirBiCoin-style router
-      return await writeContract({
-        address: contracts.router,
-        abi: ROUTER_ABI,
-        functionName: 'swapExactTokensForVBC',
-        args: [amountIn, amountOutMin, path, to],
-      });
-    } catch {
-      // Standard UniswapV2 (with deadline)
+    if (await isStandard()) {
       return writeContract({
-        address: contracts.router,
+        address: router,
         abi: ROUTER_ABI,
         functionName: 'swapExactTokensForETH',
-        args: [amountIn, amountOutMin, path, to, deadline()],
+        args: [amountIn, amountOutMin, path, to, routerDeadline()],
       });
     }
+    return writeContract({
+      address: router,
+      abi: ROUTER_ABI,
+      functionName: 'swapExactTokensForVBC',
+      args: [amountIn, amountOutMin, path, to],
+    });
   };
 
   // Token -> Token
@@ -401,23 +449,20 @@ export function useSwap() {
     path: Address[],
     to: Address
   ) => {
-    try {
-      // No-deadline variant
-      return await writeContract({
-        address: contracts.router,
-        abi: ROUTER_ABI,
-        functionName: 'swapExactTokensForTokens',
-        args: [amountIn, amountOutMin, path, to],
-      });
-    } catch {
-      // Standard UniswapV2 (with deadline)
+    if (await isStandard()) {
       return writeContract({
-        address: contracts.router,
+        address: router,
         abi: ROUTER_ABI,
         functionName: 'swapExactTokensForTokens',
-        args: [amountIn, amountOutMin, path, to, deadline()],
+        args: [amountIn, amountOutMin, path, to, routerDeadline()],
       });
     }
+    return writeContract({
+      address: router,
+      abi: ROUTER_ABI,
+      functionName: 'swapExactTokensForTokens',
+      args: [amountIn, amountOutMin, path, to],
+    });
   };
 
   // Legacy aliases for backward compatibility
@@ -442,9 +487,7 @@ export function useSwap() {
 export function useAddLiquidity() {
   const { writeContract, data: hash, isPending, error } = useWriteContract();
   const { isLoading: isConfirming, isSuccess } = useWaitForTransactionReceipt({ hash });
-  const contracts = getDexContracts();
-
-  const deadline = () => BigInt(Math.floor(Date.now() / 1000) + 60 * 20); // 20 minutes
+  const { router, isStandard } = useRouter();
 
   // Add liquidity for Native + Token pair (ETH/VBC/BNB + Token)
   const addLiquidityNative = async (
@@ -455,25 +498,22 @@ export function useAddLiquidity() {
     to: Address,
     amountNative: bigint
   ) => {
-    try {
-      // VirBiCoin-style router
-      return await writeContract({
-        address: contracts.router,
-        abi: ROUTER_ABI,
-        functionName: 'addLiquidityVBC',
-        args: [token, amountTokenDesired, amountTokenMin, amountNativeMin, to],
-        value: amountNative,
-      });
-    } catch {
-      // Standard UniswapV2 (with deadline)
+    if (await isStandard()) {
       return writeContract({
-        address: contracts.router,
+        address: router,
         abi: ROUTER_ABI,
         functionName: 'addLiquidityETH',
-        args: [token, amountTokenDesired, amountTokenMin, amountNativeMin, to, deadline()],
+        args: [token, amountTokenDesired, amountTokenMin, amountNativeMin, to, routerDeadline()],
         value: amountNative,
       });
     }
+    return writeContract({
+      address: router,
+      abi: ROUTER_ABI,
+      functionName: 'addLiquidityVBC',
+      args: [token, amountTokenDesired, amountTokenMin, amountNativeMin, to],
+      value: amountNative,
+    });
   };
 
   // Add liquidity for Token + Token pair
@@ -486,18 +526,9 @@ export function useAddLiquidity() {
     amountBMin: bigint,
     to: Address
   ) => {
-    try {
-      // No-deadline variant
-      return await writeContract({
-        address: contracts.router,
-        abi: ROUTER_ABI,
-        functionName: 'addLiquidity',
-        args: [tokenA, tokenB, amountADesired, amountBDesired, amountAMin, amountBMin, to],
-      });
-    } catch {
-      // Standard UniswapV2 (with deadline)
+    if (await isStandard()) {
       return writeContract({
-        address: contracts.router,
+        address: router,
         abi: ROUTER_ABI,
         functionName: 'addLiquidity',
         args: [
@@ -508,10 +539,16 @@ export function useAddLiquidity() {
           amountAMin,
           amountBMin,
           to,
-          deadline(),
+          routerDeadline(),
         ],
       });
     }
+    return writeContract({
+      address: router,
+      abi: ROUTER_ABI,
+      functionName: 'addLiquidity',
+      args: [tokenA, tokenB, amountADesired, amountBDesired, amountAMin, amountBMin, to],
+    });
   };
 
   // Legacy alias for backward compatibility
@@ -529,46 +566,15 @@ export function useAddLiquidity() {
   };
 }
 
-// Transfer LP tokens to pair for burning
-export function useTransferLPToPair() {
-  const { writeContract, data: hash, isPending, error } = useWriteContract();
-  const { isLoading: isConfirming, isSuccess } = useWaitForTransactionReceipt({ hash });
-
-  const transferToPair = async (pairAddress: Address, amount: bigint) => {
-    return writeContract({
-      address: pairAddress,
-      abi: PAIR_ABI,
-      functionName: 'transfer',
-      args: [pairAddress, amount],
-    });
-  };
-
-  return { transferToPair, hash, isPending, isConfirming, isSuccess, error };
-}
-
-// Burn LP tokens from pair to get underlying tokens
-export function useBurnLP() {
-  const { writeContract, data: hash, isPending, error } = useWriteContract();
-  const { isLoading: isConfirming, isSuccess } = useWaitForTransactionReceipt({ hash });
-
-  const burn = async (pairAddress: Address, to: Address) => {
-    return writeContract({
-      address: pairAddress,
-      abi: PAIR_ABI,
-      functionName: 'burn',
-      args: [to],
-    });
-  };
-
-  return { burn, hash, isPending, isConfirming, isSuccess, error };
-}
-
+// Liquidity is removed through the router, in one transaction: it moves the LP tokens to the
+// pair and burns them in the same call, and checks the minimum amounts. (Sending the LP tokens
+// to the pair and calling burn() as two transactions leaves them in the pair in between, where
+// whoever calls burn() next receives them.) The router needs an allowance for the LP tokens
+// first: useApproveLPToken().
 export function useRemoveLiquidity() {
   const { writeContract, data: hash, isPending, error } = useWriteContract();
   const { isLoading: isConfirming, isSuccess } = useWaitForTransactionReceipt({ hash });
-  const contracts = getDexContracts();
-
-  const deadline = () => BigInt(Math.floor(Date.now() / 1000) + 60 * 20); // 20 minutes
+  const { router, isStandard } = useRouter();
 
   // Remove liquidity for Native + Token pair (ETH/VBC/BNB + Token)
   const removeLiquidityNative = async (
@@ -578,23 +584,20 @@ export function useRemoveLiquidity() {
     amountNativeMin: bigint,
     to: Address
   ) => {
-    try {
-      // VirBiCoin-style router
-      return await writeContract({
-        address: contracts.router,
-        abi: ROUTER_ABI,
-        functionName: 'removeLiquidityVBC',
-        args: [token, liquidity, amountTokenMin, amountNativeMin, to],
-      });
-    } catch {
-      // Standard UniswapV2 (with deadline)
+    if (await isStandard()) {
       return writeContract({
-        address: contracts.router,
+        address: router,
         abi: ROUTER_ABI,
         functionName: 'removeLiquidityETH',
-        args: [token, liquidity, amountTokenMin, amountNativeMin, to, deadline()],
+        args: [token, liquidity, amountTokenMin, amountNativeMin, to, routerDeadline()],
       });
     }
+    return writeContract({
+      address: router,
+      abi: ROUTER_ABI,
+      functionName: 'removeLiquidityVBC',
+      args: [token, liquidity, amountTokenMin, amountNativeMin, to],
+    });
   };
 
   // Remove liquidity for Token + Token pair
@@ -606,23 +609,20 @@ export function useRemoveLiquidity() {
     amountBMin: bigint,
     to: Address
   ) => {
-    try {
-      // No-deadline variant
-      return await writeContract({
-        address: contracts.router,
-        abi: ROUTER_ABI,
-        functionName: 'removeLiquidity',
-        args: [tokenA, tokenB, liquidity, amountAMin, amountBMin, to],
-      });
-    } catch {
-      // Standard UniswapV2 (with deadline)
+    if (await isStandard()) {
       return writeContract({
-        address: contracts.router,
+        address: router,
         abi: ROUTER_ABI,
         functionName: 'removeLiquidity',
-        args: [tokenA, tokenB, liquidity, amountAMin, amountBMin, to, deadline()],
+        args: [tokenA, tokenB, liquidity, amountAMin, amountBMin, to, routerDeadline()],
       });
     }
+    return writeContract({
+      address: router,
+      abi: ROUTER_ABI,
+      functionName: 'removeLiquidity',
+      args: [tokenA, tokenB, liquidity, amountAMin, amountBMin, to],
+    });
   };
 
   // Legacy alias for backward compatibility
@@ -640,7 +640,7 @@ export function useRemoveLiquidity() {
   };
 }
 
-// Approve LP tokens for removal (kept for compatibility but may not work with this contract)
+// Let the router move the LP tokens (the step before useRemoveLiquidity)
 export function useApproveLPToken() {
   const { writeContract, data: hash, isPending, error } = useWriteContract();
   const { isLoading: isConfirming, isSuccess } = useWaitForTransactionReceipt({ hash });

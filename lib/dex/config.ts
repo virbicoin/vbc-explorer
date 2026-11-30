@@ -579,16 +579,7 @@ export const PAIR_ABI = [
     stateMutability: 'view',
     type: 'function',
   },
-  {
-    inputs: [{ type: 'address', name: 'to' }],
-    name: 'burn',
-    outputs: [
-      { type: 'uint256', name: 'amount0' },
-      { type: 'uint256', name: 'amount1' },
-    ],
-    stateMutability: 'nonpayable',
-    type: 'function',
-  },
+  // burn() is left out on purpose: liquidity is removed through the router (useRemoveLiquidity)
 ] as const;
 
 // the one ERC-20 ABI (abi/TokenFactoryABI.ts)

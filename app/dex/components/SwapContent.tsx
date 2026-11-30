@@ -281,14 +281,18 @@ export function SwapContent({ initialFrom, initialTo, onTokensChange }: SwapCont
     isPending: isSwapping,
     isConfirming: isSwapConfirming,
     isSuccess: isSwapSuccess,
-    error: swapError,
+    error: swapTxError,
     hash: swapHash,
   } = useSwap();
+  // A swap that failed before the wallet was asked (the router could not be read)
+  const [swapFailure, setSwapFailure] = useState<Error | null>(null);
+  const swapError = swapTxError || swapFailure;
 
   // Handle swap
   const handleSwap = useCallback(async () => {
     if (!address || amountInParsed === 0n || !tokenOut) return;
 
+    setSwapFailure(null);
     try {
       if (isNativeToken(tokenIn)) {
         // Native -> Token
@@ -302,6 +306,7 @@ export function SwapContent({ initialFrom, initialTo, onTokensChange }: SwapCont
       }
     } catch (error) {
       console.error('Swap error:', error);
+      setSwapFailure(error instanceof Error ? error : new Error(String(error)));
     }
   }, [
     address,

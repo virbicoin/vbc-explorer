@@ -8,8 +8,10 @@ import {
   useReadContract,
   useWriteContract,
   useWaitForTransactionReceipt,
+  usePublicClient,
 } from 'wagmi';
 import { getDexContracts, FACTORY_ABI, ERC20_ABI, ROUTER_ABI } from '@/lib/dex/config';
+import { getRouterKind } from '@/lib/dex/hooks';
 import Link from 'next/link';
 import { getCurrencySymbol, initializeCurrencyConfig } from '@/lib/client-config';
 
@@ -91,6 +93,9 @@ export default function ListOnDexModal({
     useWaitForTransactionReceipt({
       hash: liquidityHash,
     });
+  const publicClient = usePublicClient();
+  // the router could not be read, so the wallet was not asked
+  const [routerError, setRouterError] = useState<Error | null>(null);
 
   // Calculate parsed amounts
   const parsedTokenAmount = tokenAmount ? parseUnits(tokenAmount, tokenDecimals) : 0n;
@@ -153,24 +158,44 @@ export default function ListOnDexModal({
     const amountTokenMin = (parsedTokenAmount * 99n) / 100n;
     const amountNativeMin = (parsedNativeAmount * 99n) / 100n;
 
+    setRouterError(null);
     try {
-      // Use router's addLiquidityNative function (contract function name may vary)
-      liquidityWrite({
-        address: contracts.router,
-        abi: ROUTER_ABI,
-        functionName: 'addLiquidityVBC', // Note: contract function name - do not change
-        args: [
-          tokenAddress as Address,
-          parsedTokenAmount,
-          amountTokenMin,
-          amountNativeMin,
-          address,
-        ],
-        value: parsedNativeAmount,
-      });
+      // A standard Uniswap V2 router names the method after ETH and takes a deadline; which one
+      // this router has is asked before the wallet is (lib/dex/hooks.ts getRouterKind)
+      if ((await getRouterKind(publicClient, contracts.router)) === 'standard') {
+        liquidityWrite({
+          address: contracts.router,
+          abi: ROUTER_ABI,
+          functionName: 'addLiquidityETH',
+          args: [
+            tokenAddress as Address,
+            parsedTokenAmount,
+            amountTokenMin,
+            amountNativeMin,
+            address,
+            BigInt(Math.floor(Date.now() / 1000) + 60 * 20),
+          ],
+          value: parsedNativeAmount,
+        });
+      } else {
+        liquidityWrite({
+          address: contracts.router,
+          abi: ROUTER_ABI,
+          functionName: 'addLiquidityVBC',
+          args: [
+            tokenAddress as Address,
+            parsedTokenAmount,
+            amountTokenMin,
+            amountNativeMin,
+            address,
+          ],
+          value: parsedNativeAmount,
+        });
+      }
       setStep('liquidity');
     } catch (err) {
       console.error('Add liquidity error:', err);
+      setRouterError(err instanceof Error ? err : new Error(String(err)));
     }
   };
 
@@ -381,9 +406,12 @@ export default function ListOnDexModal({
               </div>
 
               {/* Error Display */}
-              {(approveError || liquidityError) && (
+              {(approveError || liquidityError || routerError) && (
                 <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 text-sm">
-                  {approveError?.message || liquidityError?.message || 'Transaction failed'}
+                  {approveError?.message ||
+                    liquidityError?.message ||
+                    routerError?.message ||
+                    'Transaction failed'}
                 </div>
               )}
 

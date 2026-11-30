@@ -17,8 +17,7 @@ import {
 import {
   useAddLiquidity,
   useRemoveLiquidity,
-  useTransferLPToPair,
-  useBurnLP,
+  useApproveLPToken,
   useApproveToken,
   useTokenAllowance,
   usePairAddress,
@@ -30,6 +29,7 @@ import {
   formatTokenAmount,
   formatTokenAmountForInput,
   parseTokenAmount,
+  calculateMinAmount,
 } from '@/lib/dex/hooks';
 import { useDexTokens } from '@/hooks/useDexTokens';
 import { useTokenConfig } from '@/hooks/useTokenConfig';
@@ -594,39 +594,63 @@ export function PoolContent({
     isPending: isAdding,
     isConfirming: isAddConfirming,
     isSuccess: isAddSuccess,
-    error: addError,
+    error: addTxError,
     hash: addHash,
   } = useAddLiquidity();
 
-  // Remove liquidity hooks (2-step: transfer to pair, then burn)
-  const {
-    transferToPair,
-    isPending: isTransferring,
-    isConfirming: isTransferConfirming,
-    isSuccess: isTransferSuccess,
-    error: transferError,
-    hash: transferHash,
-  } = useTransferLPToPair();
-
-  const {
-    burn,
-    isPending: isBurning,
-    isConfirming: isBurnConfirming,
-    isSuccess: isBurnSuccess,
-    error: burnError,
-    hash: burnHash,
-  } = useBurnLP();
-
-  // Track remove liquidity state
-  const [removeStep, setRemoveStep] = useState<'idle' | 'transferring' | 'burning' | 'done'>(
-    'idle'
+  // Remove liquidity: the router takes the LP tokens and pays out in one transaction. It needs
+  // an allowance for them first; that step moves nothing, so stopping after it loses nothing.
+  const { data: lpAllowance, refetch: refetchLpAllowance } = useTokenAllowance(
+    pairAddress as Address,
+    address,
+    DEX_CONTRACTS.router
   );
+  const {
+    approve: approveLp,
+    isPending: isApprovingLp,
+    isConfirming: isLpApproveConfirming,
+    isSuccess: isLpApproveSuccess,
+    error: lpApproveError,
+  } = useApproveLPToken();
+  const {
+    removeLiquidity,
+    removeLiquidityNative,
+    isPending: isRemoving,
+    isConfirming: isRemoveConfirming,
+    isSuccess: isRemoveSuccess,
+    error: removeTxError,
+    hash: removeHash,
+  } = useRemoveLiquidity();
 
-  const isRemoving = isTransferring || isBurning;
-  const isRemoveConfirming = isTransferConfirming || isBurnConfirming;
-  const isRemoveSuccess = isBurnSuccess;
-  const removeError = transferError || burnError;
-  const removeHash = burnHash || transferHash;
+  // A step that failed before the wallet was asked (the router could not be read)
+  const [addFailure, setAddFailure] = useState<Error | null>(null);
+  const [removeFailure, setRemoveFailure] = useState<Error | null>(null);
+  const addError = addTxError || addFailure;
+  const removeError = removeTxError || lpApproveError || removeFailure;
+
+  const needsLpApproval = useMemo(() => {
+    if (lpAmountParsed === 0n) return false;
+    return ((lpAllowance as bigint | undefined) ?? 0n) < lpAmountParsed;
+  }, [lpAllowance, lpAmountParsed]);
+
+  // What the LP amount is worth at the pool's reserves, and the least to accept for it
+  const removeAmounts = useMemo(() => {
+    const { token0, reserve0, reserve1, totalSupply } = pairInfo;
+    if (!token0 || reserve0 === undefined || reserve1 === undefined || !totalSupply) return null;
+    if (lpAmountParsed === 0n) return null;
+    const amount0 = (lpAmountParsed * reserve0) / totalSupply;
+    const amount1 = (lpAmountParsed * reserve1) / totalSupply;
+    const [amountA, amountB] =
+      tokenAAddress.toLowerCase() === token0.toLowerCase()
+        ? [amount0, amount1]
+        : [amount1, amount0];
+    return {
+      amountA,
+      amountB,
+      minA: calculateMinAmount(amountA, slippage),
+      minB: calculateMinAmount(amountB, slippage),
+    };
+  }, [pairInfo, lpAmountParsed, tokenAAddress, slippage]);
 
   // Handle approve token A
   const handleApproveA = useCallback(async () => {
@@ -656,6 +680,7 @@ export function PoolContent({
     const minAmountA = (amountAParsed * BigInt(10000 - slippage)) / 10000n;
     const minAmountB = (amountBParsed * BigInt(10000 - slippage)) / 10000n;
 
+    setAddFailure(null);
     try {
       if (isNativeToken(tokenA)) {
         // Add liquidity with native token
@@ -691,6 +716,7 @@ export function PoolContent({
       }
     } catch (error) {
       console.error('Add liquidity error:', error);
+      setAddFailure(error instanceof Error ? error : new Error(String(error)));
     }
   }, [
     address,
@@ -705,43 +731,51 @@ export function PoolContent({
     addLiquidityNative,
   ]);
 
-  // Handle remove liquidity (2-step: transfer LP to pair, then burn)
-  const handleRemoveLiquidity = useCallback(async () => {
-    if (!address || lpAmountParsed === 0n || !pairAddress) return;
-
+  // Let the router move the LP tokens (only the amount being removed)
+  const handleApproveLp = useCallback(async () => {
+    if (!address || !pairAddress || lpAmountParsed === 0n) return;
+    setRemoveFailure(null);
     try {
-      setRemoveStep('transferring');
-      // Step 1: Transfer LP tokens to the pair contract
-      await transferToPair(pairAddress as Address, lpAmountParsed);
+      await approveLp(pairAddress as Address, lpAmountParsed);
     } catch (error) {
-      console.error('Remove liquidity error (transfer step):', error);
-      setRemoveStep('idle');
+      console.error('Approve LP error:', error);
+      setRemoveFailure(error instanceof Error ? error : new Error(String(error)));
     }
-  }, [address, lpAmountParsed, pairAddress, transferToPair]);
+  }, [approveLp, address, pairAddress, lpAmountParsed]);
 
-  // Step 2: After transfer succeeds, burn the LP tokens
+  // The allowance is on the chain once the approval is mined: read it again
   useEffect(() => {
-    const executeBurn = async () => {
-      if (isTransferSuccess && removeStep === 'transferring' && address && pairAddress) {
-        try {
-          setRemoveStep('burning');
-          await burn(pairAddress as Address, address);
-        } catch (error) {
-          console.error('Remove liquidity error (burn step):', error);
-          setRemoveStep('idle');
-        }
+    if (isLpApproveSuccess) refetchLpAllowance();
+  }, [isLpApproveSuccess, refetchLpAllowance]);
+
+  // Remove liquidity through the router, in one transaction
+  const handleRemoveLiquidity = useCallback(async () => {
+    if (!address || !tokenB || !removeAmounts || lpAmountParsed === 0n) return;
+    const { minA, minB } = removeAmounts;
+    setRemoveFailure(null);
+    try {
+      if (isNativeToken(tokenA)) {
+        await removeLiquidityNative(tokenBAddress, lpAmountParsed, minB, minA, address);
+      } else if (isNativeToken(tokenB)) {
+        await removeLiquidityNative(tokenAAddress, lpAmountParsed, minA, minB, address);
+      } else {
+        await removeLiquidity(tokenAAddress, tokenBAddress, lpAmountParsed, minA, minB, address);
       }
-    };
-    executeBurn();
-  }, [isTransferSuccess, removeStep, address, pairAddress, burn]);
-
-  // Reset remove step on burn success
-  useEffect(() => {
-    if (isBurnSuccess) {
-      setRemoveStep('done');
-      setTimeout(() => setRemoveStep('idle'), 2000);
+    } catch (error) {
+      console.error('Remove liquidity error:', error);
+      setRemoveFailure(error instanceof Error ? error : new Error(String(error)));
     }
-  }, [isBurnSuccess]);
+  }, [
+    address,
+    tokenA,
+    tokenB,
+    tokenAAddress,
+    tokenBAddress,
+    lpAmountParsed,
+    removeAmounts,
+    removeLiquidity,
+    removeLiquidityNative,
+  ]);
 
   // Clear amounts on success
   useEffect(() => {
@@ -754,8 +788,9 @@ export function PoolContent({
   useEffect(() => {
     if (isRemoveSuccess) {
       setLpAmount('');
+      refetchLpAllowance();
     }
-  }, [isRemoveSuccess]);
+  }, [isRemoveSuccess, refetchLpAllowance]);
 
   // Calculate pool share
   const poolShare = useMemo(() => {
@@ -796,15 +831,30 @@ export function PoolContent({
     tokenA.symbol,
   ]);
 
-  // Button state for remove (no approval needed - direct transfer to pair)
+  // Button state for remove: approve the LP tokens for the router, then remove
   const removeButtonState = useMemo(() => {
     if (!isConnected) return { text: 'Connect Wallet', disabled: true };
     if (!lpAmount || lpAmountParsed === 0n) return { text: 'Enter Amount', disabled: true };
-    if (removeStep === 'transferring') return { text: 'Transferring LP...', disabled: true };
-    if (removeStep === 'burning') return { text: 'Burning LP...', disabled: true };
+    if (lpAmountParsed > ((lpBalance as bigint | undefined) ?? 0n)) {
+      return { text: 'Insufficient LP Balance', disabled: true };
+    }
+    if (isApprovingLp || isLpApproveConfirming) return { text: 'Approving...', disabled: true };
     if (isRemoving || isRemoveConfirming) return { text: 'Removing...', disabled: true };
+    if (!removeAmounts) return { text: 'Loading Pool...', disabled: true };
+    if (needsLpApproval) return { text: 'Approve LP Tokens', disabled: false, action: 'approveLp' };
     return { text: 'Remove Liquidity', disabled: false, action: 'remove' };
-  }, [isConnected, lpAmount, lpAmountParsed, removeStep, isRemoving, isRemoveConfirming]);
+  }, [
+    isConnected,
+    lpAmount,
+    lpAmountParsed,
+    lpBalance,
+    isApprovingLp,
+    isLpApproveConfirming,
+    isRemoving,
+    isRemoveConfirming,
+    removeAmounts,
+    needsLpApproval,
+  ]);
 
   const handleAddButtonClick = () => {
     if (addButtonState.action === 'approveA') {
@@ -817,7 +867,9 @@ export function PoolContent({
   };
 
   const handleRemoveButtonClick = () => {
-    if (removeButtonState.action === 'remove') {
+    if (removeButtonState.action === 'approveLp') {
+      handleApproveLp();
+    } else if (removeButtonState.action === 'remove') {
       handleRemoveLiquidity();
     }
   };
@@ -1138,6 +1190,32 @@ export function PoolContent({
                   </button>
                 ))}
               </div>
+
+              {/* What the LP amount pays out */}
+              {removeAmounts && tokenB && (
+                <div className="p-4 bg-gray-800/60 border border-gray-700/50 rounded-2xl text-sm space-y-2">
+                  <div className="flex justify-between">
+                    <span className="text-gray-400">You receive (estimated)</span>
+                    <span className="font-semibold text-white text-right">
+                      {formatTokenAmount(removeAmounts.amountA, tokenA.decimals)}{' '}
+                      {displaySymbol(tokenA.symbol)}
+                      <br />
+                      {formatTokenAmount(removeAmounts.amountB, tokenB.decimals)}{' '}
+                      {displaySymbol(tokenB.symbol)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-gray-500">
+                    <span>Minimum after slippage</span>
+                    <span className="text-right">
+                      {formatTokenAmount(removeAmounts.minA, tokenA.decimals)}{' '}
+                      {displaySymbol(tokenA.symbol)}
+                      <br />
+                      {formatTokenAmount(removeAmounts.minB, tokenB.decimals)}{' '}
+                      {displaySymbol(tokenB.symbol)}
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
 
             <button
@@ -1149,7 +1227,7 @@ export function PoolContent({
                   : 'bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700 text-white shadow-lg shadow-red-500/25 hover:shadow-red-500/40 hover:scale-[1.02]'
               }`}
             >
-              {(isRemoving || isRemoveConfirming || isApproving || isApproveConfirming) && (
+              {(isRemoving || isRemoveConfirming || isApprovingLp || isLpApproveConfirming) && (
                 <span className="absolute inset-0 flex items-center justify-center">
                   <svg className="animate-spin h-6 w-6 mr-2" fill="none" viewBox="0 0 24 24">
                     <circle
@@ -1170,7 +1248,7 @@ export function PoolContent({
               )}
               <span
                 className={
-                  isRemoving || isRemoveConfirming || isApproving || isApproveConfirming
+                  isRemoving || isRemoveConfirming || isApprovingLp || isLpApproveConfirming
                     ? 'opacity-0'
                     : ''
                 }
