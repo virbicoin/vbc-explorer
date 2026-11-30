@@ -4,6 +4,7 @@ import { apiCache, CACHE_TTL } from '../../../lib/cache';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
 import { validatePagination } from '@/lib/security/validation';
 import { rejectDeepPagination } from '@/lib/security/pagination';
+import { loadBlockTotals } from '@/lib/api/v2/common';
 
 interface BlockData {
   number: string;
@@ -80,6 +81,7 @@ async function fetchBlocksData(page: number, limit: number): Promise<BlocksRespo
       extraData: 1,
       parentHash: 1,
       stateRoot: 1,
+      receiptRoot: 1,
       transactionsRoot: 1,
       logsBloom: 1,
       sha3Uncles: 1,
@@ -89,13 +91,18 @@ async function fetchBlocksData(page: number, limit: number): Promise<BlocksRespo
     .lean()
     .maxTimeMS(30000);
 
+  // how many transactions each of these blocks has, from the stored transactions
+  const totals = await loadBlockTotals(
+    blocks.map((block: Record<string, unknown>) => Number(block.number))
+  );
+
   // Format block data
   const formattedBlocks: BlockData[] = blocks.map((block: Record<string, unknown>) => ({
     number: String(block.number ?? '0'),
     hash: String(block.hash ?? ''),
     miner: String(block.miner ?? ''),
     timestamp: String(block.timestamp ?? '0'),
-    transactions: '0',
+    transactions: String(totals.get(Number(block.number))?.transactions ?? 0),
     gasUsed: String(block.gasUsed ?? '0'),
     gasLimit: String(block.gasLimit ?? '0'),
     difficulty: String(block.difficulty ?? '0'),
@@ -105,7 +112,7 @@ async function fetchBlocksData(page: number, limit: number): Promise<BlocksRespo
     extraData: String(block.extraData ?? ''),
     parentHash: String(block.parentHash ?? ''),
     stateRoot: String(block.stateRoot ?? ''),
-    receiptsRoot: '',
+    receiptsRoot: String(block.receiptRoot ?? ''),
     transactionsRoot: String(block.transactionsRoot ?? ''),
     logsBloom: String(block.logsBloom ?? ''),
     sha3Uncles: String(block.sha3Uncles ?? ''),

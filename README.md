@@ -800,6 +800,15 @@ npm run backfill-uncle-rewards -- --from 0    # rescan everything, e.g. to retry
 
 Run `repair-chain -- --check` first: the backfill checks every block against the node and reports stored blocks that are not canonical instead of filling them. Expect about two RPC calls per block with uncles.
 
+Blocks stored before the sync kept the receipts root have no `receiptRoot` (API v2 answers `receipts_root: null` for them, `/api/blocks` an empty `receiptsRoot`). They get it from the node's headers with:
+
+```bash
+npm run repair-chain -- --fill-headers --dry-run   # count the blocks without it, write nothing
+npm run repair-chain -- --fill-headers             # one header read per block (about 1,700 blocks a second on a local node); exit 1 if orphans or unreadable heights remain
+```
+
+A block whose stored hash is not the node's is left alone and listed (`--fix` replaces it, with the field). Writes match on number and hash. An interrupted run is simply started again: only the blocks still without the field are read.
+
 After `--fix` nothing else is needed: the token scan re-indexes transfers automatically, and richlist balances come from the node (no action). Run it against the local node only; it issues about two RPC calls per replaced block. Back up `Block` and `Transaction` first.
 
 ## 🔒 Security

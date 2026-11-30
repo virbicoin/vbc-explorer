@@ -26,6 +26,7 @@ export function createChainNode(): ChainNode {
         number: toNumber(block.number),
         hash: toHex(block.hash),
         parentHash: toHex(block.parentHash),
+        receiptsRoot: toHex(block.receiptsRoot),
       };
     },
     async getTransactionReceipt(hash) {

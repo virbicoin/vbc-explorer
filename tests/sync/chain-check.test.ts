@@ -6,7 +6,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Block, ScanProgress, Transaction } from '@/models/index';
-import { checkChain, repairChain, sampleAgainstNode, REPAIR_SCAN_TYPE } from '@/lib/sync';
+import {
+  checkChain,
+  fillReceiptRoots,
+  repairChain,
+  sampleAgainstNode,
+  REPAIR_SCAN_TYPE,
+} from '@/lib/sync';
 import { parseArgs } from '../../tools/repair-chain';
 import { FakeNode, block, canonicalChain, dbHash, seed, type TestBlock } from './helpers';
 
@@ -169,6 +175,80 @@ describe('repairChain', () => {
   });
 });
 
+describe('fillReceiptRoots', () => {
+  const root = (n: number) => `0x${'ee'.repeat(30)}${String(n).padStart(4, '0')}`;
+
+  /**
+   * Canonical 0..9, each with a receipts root on the node. Stored: 0..5 as an older version
+   * wrote them (no receipts root), 6..9 complete; 4 is an orphan.
+   */
+  async function seedOldBlocks() {
+    const canonical = canonicalChain(9);
+    for (const b of canonical) b.receiptsRoot = root(b.number);
+    await seed(
+      canonical.map((b) => (b.number === 4 ? block(4, 'orp', canonical[3].hash) : { ...b }))
+    );
+    await Block.collection.updateMany({ number: { $lte: 5 } }, { $unset: { receiptRoot: '' } });
+    return new FakeNode(canonical);
+  }
+  const stored = async () =>
+    Object.fromEntries(
+      (await Block.collection.find().sort({ number: 1 }).toArray()).map((b) => [
+        b.number,
+        b.receiptRoot,
+      ])
+    );
+
+  it('fills the blocks the node has with the same hash and leaves an orphan alone', async () => {
+    const node = await seedOldBlocks();
+    const result = await fillReceiptRoots(node, { batchSize: 2 });
+    expect(result).toMatchObject({ missing: 6, filled: 5, mismatches: 1, unreadable: 0 });
+    expect(result.examples).toEqual([
+      { height: 4, dbHash: await dbHash(4), nodeHash: String(node.blocks.get(4)?.hash) },
+    ]);
+    expect(await stored()).toEqual({
+      0: root(0),
+      1: root(1),
+      2: root(2),
+      3: root(3),
+      4: undefined,
+      5: root(5),
+      6: root(6),
+      7: root(7),
+      8: root(8),
+      9: root(9),
+    });
+    // only the blocks without the field were asked for
+    expect(node.headerCalls).toBe(6);
+
+    // a second run finds only the orphan; after --fix nothing is left
+    expect(await fillReceiptRoots(node)).toMatchObject({ missing: 1, filled: 0, mismatches: 1 });
+    await repairChain(node, {});
+    expect(await fillReceiptRoots(node)).toMatchObject({ missing: 0, filled: 0, mismatches: 0 });
+    expect((await stored())[4]).toBe(root(4));
+  });
+
+  it('counts without writing or asking the node on a dry run, and keeps to the range', async () => {
+    const node = await seedOldBlocks();
+    expect(await fillReceiptRoots(node, { dryRun: true })).toMatchObject({ missing: 6, filled: 0 });
+    expect(node.headerCalls).toBe(0);
+    expect((await stored())[0]).toBeUndefined();
+
+    expect(await fillReceiptRoots(node, { from: 1, to: 2 })).toMatchObject({
+      missing: 2,
+      filled: 2,
+    });
+    expect(await stored()).toMatchObject({ 0: undefined, 1: root(1), 2: root(2), 3: undefined });
+  });
+
+  it('reports a height the node has no header for', async () => {
+    const node = await seedOldBlocks();
+    node.blocks.delete(2);
+    expect(await fillReceiptRoots(node)).toMatchObject({ filled: 4, mismatches: 1, unreadable: 1 });
+    expect((await stored())[2]).toBeUndefined();
+  });
+});
+
 describe('repair-chain parseArgs', () => {
   it('maps flags to options', () => {
     expect(parseArgs(['--check'])).toMatchObject({ mode: 'check', dryRun: false });
@@ -195,6 +275,11 @@ describe('repair-chain parseArgs', () => {
       dryRun: true,
       maxDepth: 8,
       maxReplace: 16,
+    });
+    expect(parseArgs(['--fill-headers', '--from', '5', '--dry-run'])).toMatchObject({
+      mode: 'fill-headers',
+      from: 5,
+      dryRun: true,
     });
     expect(parseArgs([])).toMatchObject({ mode: 'help' });
   });

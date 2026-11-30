@@ -139,7 +139,7 @@ tools/                  # ブロックチェーン同期用 CLI ツール
   richlist.ts           # リッチリスト（残高の差分更新。--from 0 でやり直し）
   price.ts              # 価格 + DEX スワップ同期
   optimize-indexes.ts   # スキーマ定義インデックスの作成/確認（--dry-run / --check）
-  repair-chain.ts       # 保存済みチェーンの検査と孤児ブロックの置換（--check / --sample / --fix）
+  repair-chain.ts       # 保存済みチェーンの検査と孤児ブロックの置換（--check / --sample / --fix）、古いブロックの receiptRoot の埋め戻し（--fill-headers）
   backfill-uncle-rewards.ts # 保存済みブロックのアンクル発行量（Block.uncleReward）の埋め戻し
   backfill-verification-settings.ts # 古い検証済み記録の optimizer / EVM バージョン / ライセンスの埋め戻し
   flag-spam-tokens.ts   # URL 名トークン/コントラクトの hidden フラグ付与（バックフィル）、--audit-launchpad でファクトリー外トークンの列挙
@@ -246,6 +246,7 @@ npm run optimize-indexes -- --dry-run # 作成予定を表示（変更なし）
 npm run optimize-indexes -- --check   # 不足があれば一覧を出して exit 1
 npm run repair-chain -- --check       # 保存済みチェーンの parentHash 連結検査（不一致で exit 1）
 npm run repair-chain -- --fix         # 孤児ブロックをノードの正規ブロックで置換（--dry-run あり）
+npm run repair-chain -- --fill-headers # receiptRoot のないブロックに、ノードのヘッダーから入れる（--dry-run は数えるだけ。--from / --to）
 npm run backfill-uncle-rewards -- --dry-run # アンクル発行量が未記録のブロックを数える（引数なしで書き込み）
 npm run backfill-verification-settings -- --dry-run # 検証済みで設定が未記録の記録に、保存済みの standard JSON の設定を入れる（引数なしで書き込み）
 npm run flag-spam-tokens -- --dry-run # URL 名トークンの hidden 判定を表示（引数なしで書き込み）
@@ -578,6 +579,20 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - ジョブも同じ判定に従う: 切った機能のジョブ（richlist、DEX だけの価格）はワーカーが起動しない（`planJobs()`）。動いているジョブの中では `getFeatures()` で処理を飛ばす（`tokens` の Launchpad 同期と LP 同期、`price` の DEX 価格とスワップ同期）
 - richlist を切ると `Account`（残高）が作られない。`/api/v2/stats` の `total_addresses` は null、`listaccounts` は空、ホームの集計（`lib/stats.ts`）は最近の取引から数える。`loadAddressFacts()` のコントラクト判定は Contract と tokens で足りる
 - テスト: `tests/lib/features.test.ts`（判定、proxy の 404 と通過、サイトマップ）、`tests/api/v2-blocks-stats.test.ts`（richlist なしの `total_addresses`）
+
+## 修正（2026-11-30）: 古いブロックの receiptRoot・ブロック一覧の取引数
+
+**背景**: 本番 TK04 では、343 万ブロックのうち約 325 万（高さ 0〜3,251,946 のほぼ全部）に `receiptRoot` がなかった。2026-11 の同期（`lib/sync/normalize.ts`）より前に保存されたブロックで、v2 の `receipts_root` が null になる。あわせて `/api/blocks`（ブロック一覧の画面が読む）が、取引数を常に `'0'`、`receiptsRoot` を常に空で返していた。
+
+### 設計ルール（必ず守る）
+- 埋め戻しは `npm run repair-chain -- --fill-headers`（`lib/sync/chain-check.ts` の `fillReceiptRoots()`）。新しいツールや npm スクリプトは足さず、`repair-chain` のモードにした
+- ノードのヘッダーのハッシュが保存済みのハッシュと同じブロックにだけ書く。違うブロック（孤児）は数えて残す（`--fix` が置き換え、そのとき項目も入る）。書き込みの条件は number と hash
+- 進捗マーカーは持たない。「`receiptRoot` がない」こと自体が残りを表すので、止めたらもう一度流すだけ
+- `/api/blocks` の取引数は `loadBlockTotals()`（lib/api/v2/common.ts）で保存済みの取引から数える。応答に定数を入れない
+
+### 本番反映時の注意
+- 埋め戻しは explorerDB への書き込みなので、コマンドを名指しした承認が要る。先に `--dry-run` で件数を見る（約 325 万件）。TK01 では 60 万ブロックが 358 秒（毎秒約 1,700）で、外す前の値と指紋が一致した。TK04 は 30 分強の見込み
+- 反映後は v2 の `receipts_root` が全ブロックで埋まる。次の夜のバックアップは Block の差分が大きい
 
 ## 新機能（2026-11）: イベントログの索引と Blockscout v2 の追加 API
 

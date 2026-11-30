@@ -9,12 +9,15 @@
  *   DB and node agree and replace every height above it with the node's block
  *   until the chain reconnects (replaceBlock from ./reorg); resumable through
  *   scan_progress ('repair')
+ * - fillReceiptRoots(): give the blocks stored before the sync kept the receipts root that
+ *   field from the node's header
  */
 
 import { Block, ScanProgress } from '../../models/index';
 import { logger } from '../logger';
 import { toHex, type ChainNode } from './normalize';
 import { findCommonAncestor, replaceBlock, type ReorgDeps } from './reorg';
+import { mapWithConcurrency } from './uncle-rewards';
 
 export interface ChainCheckOptions {
   from?: number;
@@ -305,6 +308,97 @@ export async function repairChain(
     if (result.verification.mismatches === 0) {
       await ScanProgress.deleteOne({ scanType: REPAIR_SCAN_TYPE });
     }
+  }
+  return result;
+}
+
+export interface FillReceiptRootsOptions {
+  from?: number;
+  to?: number;
+  /** Count the blocks and write nothing (the node is not asked). */
+  dryRun?: boolean;
+  batchSize?: number;
+  /** Parallel header reads (default 16). */
+  concurrency?: number;
+  maxExamples?: number;
+  onProgress?: (result: FillReceiptRootsResult, height: number) => void;
+}
+
+export interface FillReceiptRootsResult {
+  /** Stored blocks without `receiptRoot` in the range. */
+  missing: number;
+  filled: number;
+  /** Blocks whose stored hash is not the node's at that height: left alone (`--fix` replaces them). */
+  mismatches: number;
+  /** Heights the node gave no header for. */
+  unreadable: number;
+  examples: Array<{ height: number; dbHash: string; nodeHash: string | null }>;
+}
+
+/**
+ * Blocks stored before the sync kept the receipts root have no `receiptRoot` (the compatible APIs
+ * then answer `receipts_root: null`). Each gets it from the node's header of its height when that
+ * header has the stored hash; an orphan is counted and left for repairChain(). Writes match on
+ * number and hash, so a block a reorg replaces during the run is not touched. A second run
+ * continues with what is left: the missing field itself is the marker.
+ */
+export async function fillReceiptRoots(
+  node: ChainNode,
+  options: FillReceiptRootsOptions = {}
+): Promise<FillReceiptRootsResult> {
+  const { batchSize = 1000, concurrency = 16, maxExamples = 20 } = options;
+  const result: FillReceiptRootsResult = {
+    missing: 0,
+    filled: 0,
+    mismatches: 0,
+    unreadable: 0,
+    examples: [],
+  };
+  let after = (options.from ?? 0) - 1;
+  for (;;) {
+    const docs = (await Block.find(
+      {
+        // missing, null or empty
+        receiptRoot: { $in: [null, ''] },
+        number: { $gt: after, ...(options.to !== undefined ? { $lte: options.to } : {}) },
+      },
+      { number: 1, hash: 1, _id: 0 }
+    )
+      .sort({ number: 1 })
+      .limit(batchSize)
+      .lean()) as Array<{ number: number; hash: string }>;
+    if (docs.length === 0) break;
+    result.missing += docs.length;
+    after = docs[docs.length - 1].number;
+
+    if (!options.dryRun) {
+      const writes: Array<{
+        updateOne: { filter: { number: number; hash: string }; update: object };
+      }> = [];
+      await mapWithConcurrency(docs, concurrency, async ({ number, hash }) => {
+        const header = await node.getBlockHeader(number);
+        if (!header?.receiptsRoot) {
+          result.unreadable += 1;
+        } else if (toHex(header.hash) !== toHex(hash)) {
+          result.mismatches += 1;
+          if (result.examples.length < maxExamples) {
+            result.examples.push({ height: number, dbHash: hash, nodeHash: toHex(header.hash) });
+          }
+        } else {
+          writes.push({
+            updateOne: {
+              filter: { number, hash },
+              update: { $set: { receiptRoot: toHex(header.receiptsRoot) } },
+            },
+          });
+        }
+      });
+      if (writes.length > 0) {
+        const written = await Block.bulkWrite(writes, { ordered: false });
+        result.filled += written.modifiedCount;
+      }
+    }
+    options.onProgress?.(result, after);
   }
   return result;
 }

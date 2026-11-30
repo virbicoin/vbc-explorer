@@ -106,7 +106,13 @@ export class FakeNode implements ChainNode {
   async getBlockHeader(height: number) {
     this.headerCalls += 1;
     const b = this.blocks.get(height);
-    return b ? { number: height, hash: String(b.hash), parentHash: String(b.parentHash) } : null;
+    if (!b) return null;
+    return {
+      number: height,
+      hash: String(b.hash),
+      parentHash: String(b.parentHash),
+      ...(b.receiptsRoot ? { receiptsRoot: String(b.receiptsRoot) } : {}),
+    };
   }
   async getTransactionReceipt(hash: string) {
     return this.receipts.get(hash) ?? { status: 1, gasUsed: 21000, contractAddress: null };

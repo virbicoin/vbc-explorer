@@ -12,6 +12,8 @@ export interface RawBlockHeader {
   number: number;
   hash: string;
   parentHash: string;
+  /** The header's receipts root (repair-chain --fill-headers stores it on older blocks). */
+  receiptsRoot?: string;
 }
 
 /** Block as returned by the node (viem's shapes: quantities as bigint). */

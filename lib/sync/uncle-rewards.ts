@@ -125,7 +125,7 @@ export interface BackfillSummary {
 
 const MAX_REPORTED_FAILURES = 50;
 
-async function mapWithConcurrency<T>(
+export async function mapWithConcurrency<T>(
   items: T[],
   concurrency: number,
   task: (item: T) => Promise<void>

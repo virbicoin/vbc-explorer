@@ -1,14 +1,21 @@
 /**
- * Orphan block repair tool
+ * Stored chain repair tool
  *
- * Verifies the stored chain and replaces orphaned blocks with the node's
- * canonical blocks (lib/sync/chain-check.ts + lib/sync/reorg.ts replaceBlock).
+ * Verifies the stored chain, replaces orphaned blocks with the node's
+ * canonical blocks (lib/sync/chain-check.ts + lib/sync/reorg.ts replaceBlock) and fills what
+ * blocks stored by older versions lack.
  * Run it against the local node only: --fix performs ~2 RPC calls per block.
  *
  * Usage:
  *   npm run repair-chain -- --check                 count gaps and parentHash mismatches (exit 1 when mismatches exist)
  *   npm run repair-chain -- --sample [k]            compare k random heights with the node (default 1000)
  *   npm run repair-chain -- --fix [--from n] [--to n] [--dry-run] [--max-depth 64] [--max-replace 256]
+ *   npm run repair-chain -- --fill-headers [--from n] [--to n] [--dry-run]
+ *
+ * --fill-headers gives the blocks stored before the sync kept the receipts root that field
+ * (one header read per block; a block whose hash is not the node's is counted and left for
+ * --fix; exit 1 when such blocks or unreadable heights remain). --dry-run only counts them. An
+ * interrupted run is simply started again.
  *
  * --fix repairs every broken link from the common ancestor upward until the
  * chain reconnects, saves its position in scan_progress ('repair') so an
@@ -28,9 +35,14 @@ import mongoose from 'mongoose';
 import { connectDB, ensureIndexesOnStartup } from '../models/index';
 import { createChainNode } from '../lib/sync/chain-node';
 import { getProviderUrl } from '../lib/web3/provider';
-import { checkChain, repairChain, sampleAgainstNode } from '../lib/sync/chain-check';
+import {
+  checkChain,
+  fillReceiptRoots,
+  repairChain,
+  sampleAgainstNode,
+} from '../lib/sync/chain-check';
 
-type Mode = 'check' | 'sample' | 'fix' | 'help';
+type Mode = 'check' | 'sample' | 'fix' | 'fill-headers' | 'help';
 
 export interface CliOptions {
   mode: Mode;
@@ -54,6 +66,7 @@ export function parseArgs(argv: string[]): CliOptions {
   if (argv.includes('--check')) mode = 'check';
   else if (argv.includes('--sample')) mode = 'sample';
   else if (argv.includes('--fix')) mode = 'fix';
+  else if (argv.includes('--fill-headers')) mode = 'fill-headers';
   return {
     mode,
     sampleSize: intArg(argv, '--sample') ?? 1000,
@@ -67,11 +80,13 @@ export function parseArgs(argv: string[]): CliOptions {
 
 function usage(): void {
   console.log(`
-🔗 repair-chain — verify the stored chain and replace orphaned blocks
+🔗 repair-chain — verify the stored chain, replace orphaned blocks, fill what older blocks lack
 
   npm run repair-chain -- --check                 gaps + parentHash mismatches (exit 1 when mismatches exist)
   npm run repair-chain -- --sample [k]            compare k random heights with the node (default 1000)
   npm run repair-chain -- --fix [--from n] [--to n] [--dry-run] [--max-depth 64] [--max-replace 256]
+  npm run repair-chain -- --fill-headers [--from n] [--to n] [--dry-run]
+                                                  the receipts root of blocks stored without it
 `);
 }
 
@@ -125,6 +140,37 @@ export async function run(argv: string[]): Promise<number> {
       );
     }
     return result.mismatches === 0 ? 0 : 1;
+  }
+
+  if (options.mode === 'fill-headers') {
+    console.log(
+      `🧾 Filling the receipts root of blocks stored without it${options.dryRun ? ' (dry run: counting only)' : ''}...`
+    );
+    let reported = 0;
+    const result = await fillReceiptRoots(node, {
+      from: options.from,
+      to: options.to,
+      dryRun: options.dryRun,
+      onProgress: (progress, height) => {
+        // one line per 100,000 blocks
+        if (progress.missing - reported < 100_000) return;
+        reported = progress.missing;
+        console.log(`  … ${progress.missing} blocks, ${progress.filled} filled (height ${height})`);
+      },
+    });
+    console.log(
+      `\n📊 ${result.missing} block(s) without a receipts root` +
+        (options.dryRun
+          ? ''
+          : `: ${result.filled} filled, ${result.mismatches} with another hash than the node's, ${result.unreadable} the node has no header for`)
+    );
+    for (const example of result.examples) {
+      console.log(
+        `  - height ${example.height}: db ${example.dbHash} node ${example.nodeHash ?? '(none)'}`
+      );
+    }
+    if (result.mismatches > 0) console.log('   run --fix for the blocks with another hash');
+    return result.mismatches === 0 && result.unreadable === 0 ? 0 : 1;
   }
 
   console.log(
