@@ -93,11 +93,18 @@ export async function initializeDexConfig(): Promise<MinimalConfig> {
 
       if (dexConfigRes.ok) {
         const dexConfig = await dexConfigRes.json();
-        if (dexConfig.data?.contracts?.factory) {
-          factoryAddress = dexConfig.data.contracts.factory as `0x${string}`;
+        // A lookup that failed answers the zero address: it never replaces an address that is
+        // known (the zero address of a failed wrapped-coin lookup used to, and every pair and
+        // path of the coin was then built with it)
+        const known = (address: unknown): address is `0x${string}` =>
+          typeof address === 'string' &&
+          /^0x[0-9a-fA-F]{40}$/.test(address) &&
+          !/^0x0{40}$/.test(address);
+        if (known(dexConfig.data?.contracts?.factory)) {
+          factoryAddress = dexConfig.data.contracts.factory;
         }
-        if (dexConfig.data?.contracts?.wrappedNative) {
-          wrappedNativeAddress = dexConfig.data.contracts.wrappedNative as `0x${string}`;
+        if (known(dexConfig.data?.contracts?.wrappedNative)) {
+          wrappedNativeAddress = dexConfig.data.contracts.wrappedNative;
         }
       }
 

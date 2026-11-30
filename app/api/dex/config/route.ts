@@ -7,6 +7,9 @@ import { getTokenLogos } from '@/lib/dex/cache-service';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
+const isZeroAddress = (address: unknown) =>
+  typeof address !== 'string' || /^0x0{40}$/i.test(address);
+
 // Helper to convert BigInt to string in objects
 function serializeForJson(obj: unknown): unknown {
   if (obj === null || obj === undefined) return obj;
@@ -36,12 +39,30 @@ export async function GET(request: Request) {
         '0x0000000000000000000000000000000000000000') as `0x${string}`,
       masterChefV2: (appConfig.dex?.masterChef ||
         '0x0000000000000000000000000000000000000000') as `0x${string}`,
+      // The getter of the wrapped coin is named after the coin on a fork (W<symbol>()). Without
+      // the currency the lookup asked for WETH() alone, and a router that has WVBC() got the
+      // zero address for its wrapped coin (2026-11-27 to 12-01: the pages then built every
+      // pair and path of the coin with the zero address).
+      currency: appConfig.currency
+        ? {
+            name: appConfig.currency.name,
+            symbol: appConfig.currency.symbol,
+            decimals: appConfig.currency.decimals,
+          }
+        : undefined,
     });
 
     const { searchParams } = new URL(request.url);
     const refresh = searchParams.get('refresh') === 'true';
 
-    const config = await fetchDexConfig(refresh);
+    const fetched = await fetchDexConfig(refresh);
+    // Never the zero address while the server knows the wrapped coin (lib/config.ts has it from
+    // config.json or from the router, read at start)
+    const knownWrapped = appConfig.dex?.wrappedNative?.address;
+    const config =
+      isZeroAddress(fetched.wrappedNative) && knownWrapped && !isZeroAddress(knownWrapped)
+        ? { ...fetched, wrappedNative: knownWrapped as `0x${string}` }
+        : fetched;
 
     // The chain's coin with the icon config.json gives it
     const nativeToken = getNativeToken({
