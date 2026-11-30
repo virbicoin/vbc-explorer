@@ -281,7 +281,8 @@ const writeTransactionsToDB: WriteTransactionsToDB = async function (
 const listenBlocks = function (): void {
   console.log('🚀 Starting real-time block listener...');
 
-  const pollInterval = 5000; // Poll every 5 seconds
+  // one eth_blockNumber a poll; the pages show a block as soon as it is stored
+  const pollInterval = 2000;
   const MAX_BLOCKS_PER_POLL = 20;
   const RESUME_WINDOW = 1000; // resume from the saved position only when it is this close to the head
   const node = createChainNode();

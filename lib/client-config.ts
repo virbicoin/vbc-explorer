@@ -21,6 +21,8 @@ let networkCache: {
   name: string;
   chainId: number;
   rpcUrl: string;
+  /** The node's public WebSocket ('' when there is none): hooks/useNewBlocks.ts */
+  wsUrl: string;
   explorer: string;
   blockTime: number;
 } | null = null;
@@ -46,6 +48,7 @@ export async function initializeCurrencyConfig(): Promise<void> {
         name: config.network?.name || 'Ethereum',
         chainId: config.network?.chainId || 1,
         rpcUrl: config.network?.rpcUrl || 'http://localhost:8545',
+        wsUrl: config.network?.wsUrl || '',
         explorer: config.network?.explorer || '',
         blockTime: config.network?.blockTime || 12,
       };
@@ -62,6 +65,7 @@ export async function initializeCurrencyConfig(): Promise<void> {
       name: 'Ethereum',
       chainId: 1,
       rpcUrl: 'http://localhost:8545',
+      wsUrl: '',
       explorer: '',
       blockTime: 12,
     };
@@ -150,6 +154,7 @@ export function getNetworkConfig() {
     name: networkCache?.name || 'Ethereum',
     chainId: networkCache?.chainId || 1,
     rpcUrl: networkCache?.rpcUrl || 'http://localhost:8545',
+    wsUrl: networkCache?.wsUrl || '',
     explorer: networkCache?.explorer || '',
     blockTime: networkCache?.blockTime || 12,
   };

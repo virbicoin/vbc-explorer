@@ -26,13 +26,9 @@ interface RealtimeData {
   timestamp: number;
 }
 
-// Lightweight cache (10 seconds)
-let realtimeCache: RealtimeData | null = null;
-let cacheTimestamp = 0;
-const CACHE_DURATION = 10000; // 10-second cache
-
-// Background update flag
-let isUpdating = false;
+// Viewers ask every few seconds and at each new block; they share one read a second.
+let cached: { at: number; data: Promise<RealtimeData> } | null = null;
+const CACHE_MS = 1000;
 
 async function fetchRealtimeData(): Promise<RealtimeData> {
   await connectDB();
@@ -93,75 +89,21 @@ async function fetchRealtimeData(): Promise<RealtimeData> {
   };
 }
 
-// Update cache in the background
-async function updateCacheInBackground() {
-  if (isUpdating) return;
-  isUpdating = true;
-
-  try {
-    const data = await fetchRealtimeData();
-    realtimeCache = data;
-    cacheTimestamp = Date.now();
-  } catch (error) {
-    console.error('[Realtime] Background update failed:', error);
-  } finally {
-    isUpdating = false;
-  }
-}
-
 export async function GET(request: NextRequest) {
   const limited = enforceRateLimit(request, 'api');
   if (limited) return limited;
 
   const now = Date.now();
-
-  try {
-    // Return immediately if the cache is still valid
-    if (realtimeCache && now - cacheTimestamp < CACHE_DURATION) {
-      return NextResponse.json(realtimeCache, {
-        headers: {
-          'Cache-Control': 'public, max-age=5, stale-while-revalidate=10',
-        },
-      });
-    }
-
-    // Cache is stale but exists: return stale data while updating in the background
-    if (realtimeCache) {
-      updateCacheInBackground();
-      return NextResponse.json(realtimeCache, {
-        headers: {
-          'Cache-Control': 'public, max-age=5, stale-while-revalidate=10',
-        },
-      });
-    }
-
-    // First request: fetch with a 5-second timeout
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error('Realtime fetch timeout')), 5000);
+  if (!cached || now - cached.at >= CACHE_MS) {
+    const data = fetchRealtimeData();
+    cached = { at: now, data };
+    // a failed read is not kept
+    data.catch(() => {
+      if (cached?.data === data) cached = null;
     });
-
-    try {
-      const data = await Promise.race([fetchRealtimeData(), timeoutPromise]);
-
-      realtimeCache = data;
-      cacheTimestamp = now;
-
-      return NextResponse.json(data, {
-        headers: {
-          'Cache-Control': 'public, max-age=5, stale-while-revalidate=10',
-        },
-      });
-    } catch {
-      // On timeout, return empty data while updating in the background
-      updateCacheInBackground();
-      return NextResponse.json({
-        latestBlock: 0,
-        blocks: [],
-        transactions: [],
-        timestamp: now,
-        loading: true,
-      });
-    }
+  }
+  try {
+    return NextResponse.json(await cached.data, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     console.error('[Realtime] API error:', error);
     return NextResponse.json(

@@ -593,13 +593,21 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - richlist を切ると `Account`（残高）が作られない。`/api/v2/stats` の `total_addresses` は null、`listaccounts` は空、ホームの集計（`lib/stats.ts`）は最近の取引から数える。`loadAddressFacts()` のコントラクト判定は Contract と tokens で足りる
 - テスト: `tests/lib/features.test.ts`（判定、proxy の 404 と通過、サイトマップ）、`tests/api/v2-blocks-stats.test.ts`（richlist なしの `total_addresses`）
 
-## 判断（2026-11-30）: ライブ更新はポーリングのまま、WebSocket は作らない
+## 新機能（2026-11-30）: ライブ更新はノードの公開 WebSocket で
 
-- 画面はすでに自分で更新している: ホームは 3 秒ごとに `/api/realtime`、ブロック一覧と保留中の取引は 5 秒、取引一覧と統計は 30 秒。ブロック間隔は約 13 秒なので、新しいブロックは保存から数秒で出る
-- `next start` は route handler で WebSocket を受けられない。作るなら独自サーバーか、worker に別ポートを開けて nginx に `location` を足すことになり、「pm2 のアプリ 1 つ・ポート 1 つ」の構成が崩れる
-- Blockscout 形式のソケット（Phoenix channels）を使う連携先は確認できていない（ウォレット・DefiLlama・GeckoTerminal・CoinGecko は REST）
-- README には「WebSocket 対応」「`ws://localhost:3000/api/ws`」と書かれていたが、そういうエンドポイントは無かった。記述を実態（ポーリング）に直した
-- 連携先や利用者から要望が出たら、まず route handler で書ける SSE を検討する
+**背景**: 画面は 3〜5 秒ごとのポーリングで更新していて、`/api/realtime` には 10 秒のキャッシュがあった。新しいブロックが画面に出るまで最大 18 秒ほどかかっていた（同期のポーリング 5 秒 + キャッシュ 10 秒 + 画面のポーリング 3 秒）。
+
+### 設計ルール（必ず守る）
+- **エクスプローラー自身は WebSocket を提供しない。** `next start` は route handler で WebSocket を受けられず、作るには独自サーバーか別ポート + nginx の設定が要る（「pm2 のアプリ 1 つ・ポート 1 つ」が崩れる）。Blockscout 形式のソケット（Phoenix channels）を使う連携先も確認できていない
+- 画面が、ノードの公開 WebSocket（config.json の `network.wsUrl`。本番は `wss://ws.virbicoin.com`）に `eth_subscribe newHeads` で購読し、新しいブロックの通知を受けたら今までどおり API を読み直す（`hooks/useNewBlocks.ts`）。データは必ずエクスプローラーの API から取る（通知のヘッダーを画面に直接出さない。リオーグや未保存のブロックを扱わずに済む）
+- 通知から 1.5 秒後に読み、エクスプローラーがそのブロックを保存するまで 2 秒おきに最大 6 回読み直す。購読中は定期のポーリングを 15 秒に落とす（取りこぼしの保険）。`wsUrl` がない・届かない（3 回続けて失敗）・https のページに `ws:` の URL、のどれかならポーリングのまま（ホーム 3 秒、ブロック一覧 5 秒）
+- 使っている画面はホームとブロック一覧（1 ページ目）。ほかの画面に足すときも `useNewBlocks(読み直す関数)` を呼ぶだけにする
+- `/api/realtime` とブロック一覧 1 ページ目のキャッシュは 1 秒（同時に見ている人が 1 回の読み取りを共有する）。同期のポーリングは 2 秒（1 回につき `eth_blockNumber` 1 つ）
+- 購読の本体は `subscribeNewHeads()`（再接続は 5 秒から倍々で 1 分まで）。テストは `tests/lib/new-heads.test.ts`
+
+### 本番反映時の注意
+- 設定の変更は要らない（本番の `network.wsUrl` は以前から入っている）。nginx も変えない（WebSocket の接続先はノード側のホスト）
+- 確かめ方: ホームを開いて開発者ツールのネットワークで `wss://…` の接続と、通知ごとの `/api/realtime` を見る。TK01 では通知から 2〜6 秒で表示された
 
 ## 修正（2026-11-30）: 古いブロックの receiptRoot・ブロック一覧の取引数
 

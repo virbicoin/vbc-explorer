@@ -58,7 +58,7 @@ A modern, real-time blockchain explorer for any EVM-compatible network built wit
 - **🔍 Decoded Input Data** - Transaction calldata decoded against verified contract ABIs (function signature + arguments)
 - **🛂 Token Approval Checker** - Review and revoke ERC-20 allowances at `/approvals` (BscScan-style, wallet-connected revoke)
 - **💸 Price Tracking** - Live price updates with priority fallback (CoinGecko → CoinMarketCap → Coinpaprika → DEX)
-- **⚡ Live Updates** - The sync follows the chain head and the pages refresh on their own (the home page asks every 3 seconds)
+- **⚡ Live Updates** - New blocks show within seconds: the pages follow the node's public WebSocket (`network.wsUrl`) and fall back to polling
 - **📱 Responsive Design** - Mobile-first design optimized for all devices
 - **🔗 EIP-3091 Support** - Direct URI redirection for ethereum: links
 - **🔄 DEX (Swap)** - Decentralized token exchange with Uniswap V2 style AMM
@@ -1881,7 +1881,7 @@ curl -X POST "https://explorer.example.com/api/contract/verify" \
 - `POST /api/web3relay` - Web3 RPC relay for blockchain queries
 
 ### Live Updates
-- `GET /api/realtime` - The latest block number with the newest 10 blocks and transactions (the home page asks every 3 seconds). There is no WebSocket endpoint: the pages poll
+- `GET /api/realtime` - The latest block number with the newest 10 blocks and transactions. The home page reads it when the node announces a block (see Live Updates below). The explorer itself has no WebSocket endpoint
 
 ### Enhanced Statistics Response
 `GET /api/stats?enhanced=true` returns:
@@ -1902,7 +1902,7 @@ curl -X POST "https://explorer.example.com/api/contract/verify" \
 ## Advanced Features
 
 ### Live Updates
-The pages refresh by asking the API again: the home page every 3 seconds (`/api/realtime`), the block list every 5, pending transactions every 5, the transaction list and the statistics every 30. Blocks arrive about every 13 seconds on VirBiCoin, so a new block shows within a few seconds of being stored. The explorer has no WebSocket server; `next start` serves everything on one port.
+The home page and the block list learn of a new block from the node's public WebSocket: they subscribe to `newHeads` at `network.wsUrl` of `config.json` (a `wss://` URL the visitors' browsers can reach) and then read the explorer's API again, so a block shows a few seconds after the node has it. The explorer itself serves no WebSocket; `next start` keeps everything on one port. Without `wsUrl`, or when the socket cannot be reached, the pages poll instead (the home page every 3 seconds, the block list every 5); pending transactions refresh every 5 seconds, the transaction list and the statistics every 30.
 
 ### NFT Support
 Complete NFT functionality:

@@ -60,7 +60,7 @@
     "wsUrl": "ws://localhost:8546",
     "explorer": "https://explorer.example.com",
     "blockTime": 12,
-    "_comment": "slug is used for URL-friendly identifiers (e.g., virbicoin for VirBiCoin network)"
+    "_comment": "slug is used for URL-friendly identifiers (e.g., virbicoin for VirBiCoin network). rpcUrl and wsUrl are given to the visitors' browsers: wsUrl is the node's public WebSocket the pages follow for new blocks (wss:// on an https site); leave it empty to make the pages poll"
   },
   "richlist": {
     "enabled": true

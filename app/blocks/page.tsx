@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import {
   CubeIcon,
@@ -10,6 +10,7 @@ import {
   BoltIcon,
 } from '@heroicons/react/24/outline';
 import SummaryCard from '../components/SummaryCard';
+import { useNewBlocks } from '@/hooks/useNewBlocks';
 
 interface Config {
   miners: Record<string, string>;
@@ -100,11 +101,15 @@ export default function BlocksPage() {
     return () => clearInterval(timer);
   }, []);
 
-  // Fetch the block list (with polling)
+  // The block list: on page 1 it is read again when the node announces a block over its
+  // WebSocket (hooks/useNewBlocks.ts), and on a timer (every 5 seconds without the WebSocket)
+  const loadBlocks = useRef<() => Promise<number>>(async () => 0);
+  const live = useNewBlocks(() => loadBlocks.current());
   useEffect(() => {
     let isMounted = true;
 
-    const fetchBlocks = async (isInitial: boolean = false) => {
+    /** Resolves to the newest block the list now shows. */
+    const fetchBlocks = async (isInitial: boolean = false): Promise<number> => {
       try {
         if (isInitial) {
           setLoading(true);
@@ -134,10 +139,12 @@ export default function BlocksPage() {
             setLatestBlockTimestamp(Number(blocksData[0].timestamp));
           }
         }
+        return Number(data.blocks?.[0]?.number) || 0;
       } catch (err) {
         if (isMounted) {
           setError(err instanceof Error ? err.message : 'An error occurred');
         }
+        return 0;
       } finally {
         if (isMounted) {
           setLoading(false);
@@ -148,17 +155,20 @@ export default function BlocksPage() {
     // Initial load
     fetchBlocks(true);
 
-    // Poll only on page 1 (every 5 seconds)
-    let interval: NodeJS.Timeout | null = null;
-    if (currentPage === 1) {
-      interval = setInterval(() => fetchBlocks(false), 5000);
-    }
+    // only page 1 follows the head
+    loadBlocks.current = currentPage === 1 ? () => fetchBlocks(false) : async () => Infinity;
 
     return () => {
       isMounted = false;
-      if (interval) clearInterval(interval);
     };
   }, [currentPage]);
+
+  // with the WebSocket the timer only covers an announcement that was missed
+  useEffect(() => {
+    if (currentPage !== 1) return;
+    const interval = setInterval(() => void loadBlocks.current(), live ? 15000 : 5000);
+    return () => clearInterval(interval);
+  }, [currentPage, live]);
 
   const formatTimestamp = (timestamp: string) => {
     const date = new Date(Number(timestamp) * 1000);

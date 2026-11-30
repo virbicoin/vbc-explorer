@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -16,6 +16,7 @@ import {
 import { formatVBC, initializeCurrency } from '../lib/bigint-utils';
 import Image from 'next/image';
 import AddNetworkButton from './components/AddNetworkButton';
+import { useNewBlocks } from '@/hooks/useNewBlocks';
 
 interface Config {
   miners: Record<string, string>;
@@ -471,9 +472,10 @@ export default function Page() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [newBlockNumbers, setNewBlockNumbers] = useState<Set<number>>(new Set());
   const [newTransactionHashes, setNewTransactionHashes] = useState<Set<string>>(new Set());
-  const [lastTopBlock, setLastTopBlock] = useState<number>(0);
-  const [lastTopTransactionHash, setLastTopTransactionHash] = useState<string>('');
-  const [isInitialLoad, setIsInitialLoad] = useState<boolean>(true);
+  // what the last read showed, to mark what is new in the next one (not rendered: refs)
+  const lastTopBlock = useRef(0);
+  const lastTopTransactionHash = useRef('');
+  const initialLoad = useRef(true);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [now, setNow] = useState(() => Date.now());
   const [config, setConfig] = useState<Config | null>(null);
@@ -516,9 +518,13 @@ export default function Page() {
     fetchConfig();
   }, []);
 
-  // Polling for realtime data (every 3 seconds)
+  // The newest blocks and transactions: read again when the node announces a block over its
+  // WebSocket (hooks/useNewBlocks.ts), and on a timer (every 3 seconds without the WebSocket)
+  const loadRealtime = useRef<() => Promise<number>>(async () => 0);
+  const live = useNewBlocks(() => loadRealtime.current());
   useEffect(() => {
-    const fetchRealtimeData = async () => {
+    /** Resolves to the newest block the page now shows. */
+    const fetchRealtimeData = async (): Promise<number> => {
       try {
         const response = await fetchWithTimeout('/api/realtime', 5000);
         const realtimeData = await response.json();
@@ -526,7 +532,7 @@ export default function Page() {
         // Keep existing data when in loading or error state
         if (realtimeData.loading || realtimeData.error) {
           console.log('[Realtime] API returned loading/error state, keeping existing data');
-          return;
+          return 0;
         }
 
         // Update latestBlock and lastBlockTimestamp in real time
@@ -542,21 +548,19 @@ export default function Page() {
         // Check for new blocks to animate (only after initial load)
         const newTopBlock = realtimeData.blocks?.[0]?.number;
 
-        if (isInitialLoad) {
-          if (newTopBlock) {
-            setLastTopBlock(newTopBlock);
-          }
-          setIsInitialLoad(false);
-        } else {
-          if (newTopBlock && lastTopBlock > 0 && newTopBlock > lastTopBlock) {
-            setNewBlockNumbers(new Set());
-            const newBlocks =
-              realtimeData.blocks?.filter((block: Block) => block.number > lastTopBlock) || [];
-            const newBlockNums = new Set<number>(newBlocks.map((block: Block) => block.number));
-            setTimeout(() => setNewBlockNumbers(newBlockNums), 100);
-            setTimeout(() => setNewBlockNumbers(new Set()), 3100);
-            setLastTopBlock(newTopBlock);
-          }
+        const first = initialLoad.current;
+        const previousTop = lastTopBlock.current;
+        if (first) {
+          if (newTopBlock) lastTopBlock.current = newTopBlock;
+          initialLoad.current = false;
+        } else if (newTopBlock && previousTop > 0 && newTopBlock > previousTop) {
+          setNewBlockNumbers(new Set());
+          const newBlocks =
+            realtimeData.blocks?.filter((block: Block) => block.number > previousTop) || [];
+          const newBlockNums = new Set<number>(newBlocks.map((block: Block) => block.number));
+          setTimeout(() => setNewBlockNumbers(newBlockNums), 100);
+          setTimeout(() => setNewBlockNumbers(new Set()), 3100);
+          lastTopBlock.current = newTopBlock;
         }
 
         // Keep existing data when empty
@@ -573,15 +577,16 @@ export default function Page() {
           : [];
         const newTopTransactionHash = transactionsData[0]?.hash;
 
+        const previousHash = lastTopTransactionHash.current;
         if (
-          !isInitialLoad &&
+          !first &&
           newTopTransactionHash &&
-          lastTopTransactionHash &&
-          newTopTransactionHash !== lastTopTransactionHash
+          previousHash &&
+          newTopTransactionHash !== previousHash
         ) {
           setNewTransactionHashes(new Set());
           const newTransactions = transactionsData.filter(
-            (tx: Transaction) => tx.hash !== lastTopTransactionHash
+            (tx: Transaction) => tx.hash !== previousHash
           );
           const newTransactionHashesSet = new Set<string>(
             newTransactions.map((tx: Transaction) => tx.hash)
@@ -589,9 +594,7 @@ export default function Page() {
           setTimeout(() => setNewTransactionHashes(newTransactionHashesSet), 100);
           setTimeout(() => setNewTransactionHashes(new Set()), 3100);
         }
-        if (newTopTransactionHash) {
-          setLastTopTransactionHash(newTopTransactionHash);
-        }
+        if (newTopTransactionHash) lastTopTransactionHash.current = newTopTransactionHash;
 
         // Keep existing data when empty
         if (transactionsData.length > 0) {
@@ -599,17 +602,21 @@ export default function Page() {
           setTransactions(transactionsArray);
         }
         setIsLoading(false);
+        return Number(realtimeData.latestBlock) || 0;
       } catch (error) {
         console.error('Error fetching realtime data:', error);
         setIsLoading(false);
+        return 0;
       }
     };
 
+    loadRealtime.current = fetchRealtimeData;
     fetchRealtimeData();
-    const realtimeInterval = setInterval(fetchRealtimeData, 3000); // Every 3 seconds
+    // with the WebSocket the timer only covers an announcement that was missed
+    const realtimeInterval = setInterval(fetchRealtimeData, live ? 15000 : 3000);
 
     return () => clearInterval(realtimeInterval);
-  }, [isInitialLoad, lastTopBlock, lastTopTransactionHash]);
+  }, [live]);
 
   // Polling for stats data (every 30 seconds - less frequent since it's heavy)
   useEffect(() => {

@@ -47,7 +47,7 @@ interface CacheEntry {
 }
 
 const blocksCache = new Map<string, CacheEntry>();
-const CACHE_DURATION_PAGE1 = 10000; // Page 1: 10-second cache (prioritize real-time freshness)
+const CACHE_DURATION_PAGE1 = 1000; // Page 1: one second (the page asks again at each new block)
 const CACHE_DURATION_OTHER = 300000; // Others: 5-minute cache
 
 // Background update flag
