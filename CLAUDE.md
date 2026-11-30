@@ -345,7 +345,8 @@ const priceData = await getNativePrice();
 - **アイコンはコントラクトのアドレスで決める**（`lib/config.ts` の `configuredTokenIcon()`）。`tokenIcons` のキーは、コントラクトのアドレスか、チェーンのコインと DEX 自身のトークン（`dex.wrappedNative` / `rewardToken` / `dex.tokens`）のシンボル。後者はアドレスが一致したときだけ使う。**シンボルが同じというだけではアイコンを付けない**（誰でも「USDT」を作れる）。設定がなければトークン自身の `logoUrl`（`sanitizeImageUrl()` と旧ドメインの置き換えを通す）
 - Launchpad のトークンは、登録 API と Launchpad の同期（起動時と 1 時間ごと）で `tokens` に入る。一覧のたびにファクトリーを読まない
 - テストは `tests/api/tokens-list.test.ts`（ノードを呼んだら失敗する）。変えるときは TK01 の `~/tokens-refactor/snap-list.sh` で前後を比べる
-- 本番反映時の注意（この書き直しを入れるとき）:
+- 本番 TK04 には 2026-11-30 22:21 に反映済み（r37。下の 3 点も実施）。応答は 0.6〜1.3 秒 → 約 0.1 秒（HTTPS 越し）。FLT・SLT・TLT が一覧から外れ、ほかの保有者数と供給量は変わっていない
+- 本番反映時の注意（ほかの環境にこの書き直しを入れるとき）:
   - 反映後に `npm run tokens -- --recompute-holders` を 1 回流す（explorerDB への書き込み。承認が要る）。流すまで `tokens.holders` は dead アドレスを含む古い数のままで、全量が焼却済みのトークンが「保有者 1」で一覧に残る
   - `tokenIcons` がシンボルだけのトークンはアイコンが消える。本番では SUGAR（OsatoNFT `0x117d3428a569c25b5d51f6d0a71d62255ac02a8e`）が該当するので、config.json の `tokenIcons` にそのアドレスのキーを足す
   - インデックス `tokens { holders: -1, address: 1 }` は worker の起動時に作られる。供給量（`storeSupply()`）と Launchpad のロゴは通常のジョブが埋める
@@ -489,7 +490,7 @@ Launchpad トークン（例: STEN/VBCAT）のアイコンが消える場合、�
 
 - **アイコン解決順序（2026-11-30 から）**: `config.json` の `tokenIcons`（コントラクトのアドレス、または DEX 自身のトークンのアドレス一致）→ `tokens` に保存した `logoUrl`（Launchpad の同期が、トークン自身の `logoUrl()`、なければファクトリーの記録から入れる）。シンボルだけの一致では付けない
 - **旧ドメインの正規化**: DB・オンチェーン由来の `logoUrl` は `normalizeLegacyLogoUrl()`（`lib/utils/format.ts`）で現行ドメイン（`config.explorer.url` のホスト）へ書き換え。旧ドメインと新ドメインは同じ画像パス（`/img/STEN.svg` 等）を提供するため、ホスト名のみ差し替えればよい
-- **設定駆動（ハードコードしない）**: アイコンのベース URL は `config.explorer.url`、書き換え対象の旧ドメインは `config.explorer.legacyUrls`（フルURLの配列）から取得。`normalizeLegacyLogoUrl()` はネットワーク非依存の純粋関数で、`legacyUrls` が空なら no-op。**本番 TK04 の config.json には 2026-11-30 時点で `legacyUrls` がない**（STEN・VBCAT のロゴは旧ドメイン `explorer.digitalregion.jp` のまま返る）。旧ドメインを止める前に `"legacyUrls": ["https://explorer.digitalregion.jp"]` を入れる
+- **設定駆動（ハードコードしない）**: アイコンのベース URL は `config.explorer.url`、書き換え対象の旧ドメインは `config.explorer.legacyUrls`（フルURLの配列）から取得。`normalizeLegacyLogoUrl()` はネットワーク非依存の純粋関数で、`legacyUrls` が空なら no-op。本番 TK04 の config.json には `legacyUrls` がなく、STEN・VBCAT のロゴが旧ドメイン `explorer.digitalregion.jp` のまま返っていた。2026-11-30（r37）に `"legacyUrls": ["https://explorer.digitalregion.jp"]` を入れ、新ドメインの URL で返るようになった（画像は新ドメインにもある）
 - 恒久的にアイコンを差し替えたい場合は `config.json` の `tokenIcons` に、そのコントラクトのアドレスをキーにしてパスを追加
 - **Launchpad ページも同様に正規化（2026-07）**: `/launchpad`（TokenList/MyTokens/トークン管理ページ）はチェーンを直接読むため、クライアント側でも `normalizeLegacyLogoUrl()` を表示時に適用。`explorer.url` / `explorer.legacyUrls` は `/api/config/client` が公開し、`useLaunchpadConfig` が `explorerHost` / `legacyExplorerHosts` として提供
 
@@ -611,8 +612,9 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - `/api/blocks` の取引数は `loadBlockTotals()`（lib/api/v2/common.ts）で保存済みの取引から数える。応答に定数を入れない
 
 ### 本番反映時の注意
-- 埋め戻しは explorerDB への書き込みなので、コマンドを名指しした承認が要る。先に `--dry-run` で件数を見る（約 325 万件）。TK01 では 60 万ブロックが 358 秒（毎秒約 1,700）で、外す前の値と指紋が一致した。TK04 は 30 分強の見込み
-- 反映後は v2 の `receipts_root` が全ブロックで埋まる。次の夜のバックアップは Block の差分が大きい
+- 埋め戻しは explorerDB への書き込みなので、コマンドを名指しした承認が要る。先に `--dry-run` で件数を見る。TK01 では 60 万ブロックが 358 秒（毎秒約 1,700）で、外す前の値と指紋が一致した
+- **本番 TK04 は 2026-11-30 に実施済み**（承認あり）: 3,248,862 ブロックを 31 分で埋め、不一致 0。無作為の 40 ブロックがノードと一致し、`receiptRoot` のないブロックは 0 件。元に戻すための一覧（先に値があった 3,085 個の高さ）は TK04 の `/home/aoi/backup/r36-receiptroot-had.txt`
+- v2 の `receipts_root` が全ブロックで埋まった。直後の夜のバックアップは Block の差分が大きい
 
 ## 新機能（2026-11）: イベントログの索引と Blockscout v2 の追加 API
 
