@@ -20,6 +20,18 @@ import { initializeCurrency, formatGasUnit } from '../../../lib/bigint-utils';
 import { useTokenConfig } from '../../../hooks/useTokenConfig';
 import { useAddressTags } from '../../../hooks/useAddressTags';
 
+// the outcome the API gives: 'success' | 'failed' | 'unknown' (stored without a receipt)
+const STATUS_TEXT: Record<string, string> = {
+  success: 'Success',
+  failed: 'Failed',
+  unknown: 'Unknown',
+};
+const STATUS_COLOR: Record<string, string> = {
+  success: 'text-green-400',
+  failed: 'text-red-400',
+  unknown: 'text-gray-400',
+};
+
 interface Config {
   miners: Record<string, string>;
   explorer: {
@@ -394,14 +406,17 @@ export default function TxPage({ params }: { params: Promise<{ hash: string }> }
       },
       {
         title: 'Status',
-        value: transaction.status === 'success' ? 'Success' : 'Failed',
-        sub: 'Transaction execution status',
+        value: STATUS_TEXT[transaction.status] ?? STATUS_TEXT.unknown,
+        sub:
+          transaction.status === 'unknown'
+            ? 'No receipt was stored for this transaction'
+            : 'Transaction execution status',
         icon: (
           <ExclamationTriangleIcon
-            className={`w-5 h-5 ${transaction.status === 'success' ? 'text-green-400' : 'text-red-400'}`}
+            className={`w-5 h-5 ${STATUS_COLOR[transaction.status] ?? STATUS_COLOR.unknown}`}
           />
         ),
-        colorClass: transaction.status === 'success' ? 'text-green-400' : 'text-red-400',
+        colorClass: STATUS_COLOR[transaction.status] ?? STATUS_COLOR.unknown,
       },
       {
         title: 'Timestamp',
@@ -541,9 +556,9 @@ export default function TxPage({ params }: { params: Promise<{ hash: string }> }
         label: 'Status',
         value: (
           <span
-            className={`font-semibold ${transaction.status === 'success' ? 'text-green-400' : 'text-red-400'}`}
+            className={`font-semibold ${STATUS_COLOR[transaction.status] ?? STATUS_COLOR.unknown}`}
           >
-            {transaction.status === 'success' ? 'Success' : 'Failed'}
+            {STATUS_TEXT[transaction.status] ?? STATUS_TEXT.unknown}
           </span>
         ),
       },

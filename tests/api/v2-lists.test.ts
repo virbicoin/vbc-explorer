@@ -29,6 +29,8 @@ import { GET as addressCountersGet } from '@/app/api/v2/addresses/[address]/coun
 import { GET as addressTxsGet } from '@/app/api/v2/addresses/[address]/transactions/route';
 import { GET as addressInternalGet } from '@/app/api/v2/addresses/[address]/internal-transactions/route';
 import { GET as txsGet } from '@/app/api/v2/transactions/route';
+import { GET as txGet } from '@/app/api/v2/transactions/[hash]/route';
+import { GET as txDetailGet } from '@/app/api/tx/[hash]/route';
 import { GET as txTransfersGet } from '@/app/api/v2/transactions/[hash]/token-transfers/route';
 import { GET as txLogsGet } from '@/app/api/v2/transactions/[hash]/logs/route';
 import { GET as blockTxsGet } from '@/app/api/v2/blocks/[numberOrHash]/transactions/route';
@@ -450,6 +452,42 @@ describe('transactions and blocks', () => {
       gas_used: null,
       fee: { type: 'actual', value: '0' },
     });
+  });
+
+  it('says that the outcome is unknown, in every API, for a transaction stored without a receipt', async () => {
+    const hash = pad('8', 64);
+    await Transaction.collection.insertOne({
+      hash,
+      blockNumber: 8,
+      transactionIndex: 0,
+      from: BOB,
+      to: ALICE,
+      value: '1',
+      gas: 21000,
+      gasPrice: '1',
+      input: '0x',
+      status: null,
+    });
+    const v2 = await call(txGet as Handler<{ hash: string }>, `/api/v2/transactions/${hash}`, {
+      hash,
+    });
+    expect(v2.body).toMatchObject({ status: null, result: 'awaiting_internal_transactions' });
+    const listed = await list(txsGet, '/api/v2/transactions?limit=1');
+    expect(listed.body.items[0]).toMatchObject({ hash, status: null });
+    // the transaction page's API used to call it failed while v2 called it a success
+    const page = await call(txDetailGet as Handler<{ hash: string }>, `/api/tx/${hash}`, { hash });
+    expect(page.status).toBe(200);
+    expect(page.body.status).toBe('unknown');
+
+    // a known outcome is the same everywhere
+    const failed = await call(txDetailGet as Handler<{ hash: string }>, `/api/tx/${TX_FAILED}`, {
+      hash: TX_FAILED,
+    });
+    expect(failed.body.status).toBe('failed');
+    const ok = await call(txDetailGet as Handler<{ hash: string }>, `/api/tx/${TX_OK}`, {
+      hash: TX_OK,
+    });
+    expect(ok.body.status).toBe('success');
   });
 
   it('lists the transactions of a block by height or hash', async () => {

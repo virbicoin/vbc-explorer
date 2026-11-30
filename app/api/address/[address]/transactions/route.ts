@@ -4,6 +4,7 @@ import { tryGetDb } from '../../../../../lib/db/get-db';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
 import { validatePagination } from '@/lib/security/validation';
 import { rejectDeepPagination } from '@/lib/security/pagination';
+import { transactionOutcome } from '@/lib/transaction-utils';
 
 // Determine MetaMask-compliant transaction type
 const METHOD_IDS: Record<string, { type: string; action: string }> = {
@@ -225,7 +226,7 @@ export async function GET(
         type: txType.type,
         action: txType.action,
         direction: txType.direction,
-        status: (txData.status as number) === 1 ? 'success' : 'failed',
+        status: transactionOutcome(txData.status),
         gasUsed: txData.gasUsed,
         gasPrice: txData.gasPrice,
       };

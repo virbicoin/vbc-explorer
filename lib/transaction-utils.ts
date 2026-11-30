@@ -58,6 +58,18 @@ export interface TransactionTypeResult {
 /**
  * Determine the transaction type (with address context)
  */
+/**
+ * What a stored transaction's `status` says: 1 succeeded, 0 failed, anything else unknown (the
+ * node had no receipt for it when it was stored). Every API reads the status through this:
+ * the transaction page used to call an unknown one failed while the v2 API called it a success.
+ */
+export type TransactionOutcome = 'success' | 'failed' | 'unknown';
+export function transactionOutcome(status: unknown): TransactionOutcome {
+  if (status === 1 || status === true) return 'success';
+  if (status === 0 || status === false) return 'failed';
+  return 'unknown';
+}
+
 export function getTransactionType(
   tx: {
     from: string;

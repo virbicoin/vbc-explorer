@@ -15,7 +15,11 @@ import {
   type ITransaction,
   type Plain,
 } from '../../../../models/index';
-import { getTransactionTypeGlobal, METHOD_IDS } from '../../../../lib/transaction-utils';
+import {
+  getTransactionTypeGlobal,
+  METHOD_IDS,
+  transactionOutcome,
+} from '../../../../lib/transaction-utils';
 import { tryGetDb } from '../../../../lib/db/get-db';
 import {
   sanitizeHash,
@@ -329,8 +333,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     // Transform the transaction data for frontend
     const transformedTransaction = {
       ...actualTransaction,
-      // Convert numeric status to string
-      status: actualTransaction.status === 1 ? 'success' : 'failed',
+      // 'success' | 'failed' | 'unknown' (no receipt was stored)
+      status: transactionOutcome(actualTransaction.status),
       // Add additional fields expected by frontend
       gasLimit: actualTransaction.gas || 'N/A',
       isContractCreation: !actualTransaction.to,

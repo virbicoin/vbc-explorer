@@ -14,6 +14,7 @@ import {
 import { enforceRateLimit } from '@/lib/security/rate-limits';
 import { getBlockRewardForHeight, minerRewardWei, transactionFeesWei } from '@/lib/reward-schedule';
 import { weiToFixed8 } from '@/lib/bigint-utils';
+import { transactionOutcome } from '@/lib/transaction-utils';
 
 // Load config for known contract names
 const config = loadConfig();
@@ -591,7 +592,7 @@ export async function GET(
       type: txType.type,
       action: txType.action,
       direction: txType.direction || 'out',
-      status: (txData.status as number) === 1 ? 'success' : 'failed',
+      status: transactionOutcome(txData.status),
       gasUsed: txData.gasUsed as number | undefined,
       gasPrice: txData.gasPrice as string | undefined,
       input: txData.input as string | undefined,

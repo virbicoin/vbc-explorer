@@ -24,6 +24,7 @@ import { enforceRateLimit } from '@/lib/security/rate-limits';
 import { getClient } from '@/lib/web3/provider';
 import { ercTokenType } from '@/lib/api/token-standard';
 import { fullCompilerVersion } from '@/lib/contract/solc-utils';
+import { transactionOutcome } from '@/lib/transaction-utils';
 
 /** Rows per page, as on Blockscout. */
 export const PAGE_SIZE = 50;
@@ -350,7 +351,10 @@ export function transactionItem(
   } catch {
     fee = '0';
   }
-  const failed = tx.status === 0;
+  // A transaction stored without a receipt has no known outcome: status null, and the result
+  // Blockscout gives a mined transaction whose status it does not have (this used to say ok).
+  const outcome = transactionOutcome(tx.status);
+  const failed = outcome === 'failed';
   return {
     hash: tx.hash,
     block_number: tx.blockNumber,
@@ -365,8 +369,8 @@ export function transactionItem(
     gas_price: tx.gasPrice?.toString() || '0',
     gas_limit: String(tx.gas ?? 0),
     gas_used: tx.gasUsed !== undefined && tx.gasUsed !== null ? String(tx.gasUsed) : null,
-    status: failed ? 'error' : 'ok',
-    result: failed ? 'error' : 'success',
+    status: outcome === 'unknown' ? null : failed ? 'error' : 'ok',
+    result: outcome === 'unknown' ? 'awaiting_internal_transactions' : failed ? 'error' : 'success',
     method: input.length >= 10 ? input.slice(0, 10) : null,
     transaction_types: types,
     exchange_rate: null,

@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { getTransactionType, getTransactionTypeGlobal, METHOD_IDS } from '@/lib/transaction-utils';
+import {
+  getTransactionType,
+  getTransactionTypeGlobal,
+  METHOD_IDS,
+  transactionOutcome,
+} from '@/lib/transaction-utils';
 
 const ADDR = '0x1111111111111111111111111111111111111111';
 const OTHER = '0x2222222222222222222222222222222222222222';
@@ -125,5 +130,18 @@ describe('getTransactionTypeGlobal (no address context)', () => {
 describe('METHOD_IDS map', () => {
   it('maps the canonical ERC20 transfer selector', () => {
     expect(METHOD_IDS['0xa9059cbb']).toEqual({ type: 'token_transfer', action: 'Transfer' });
+  });
+});
+
+describe('transactionOutcome', () => {
+  it('reads the stored status: 1 succeeded, 0 failed, anything else is not known', () => {
+    expect(transactionOutcome(1)).toBe('success');
+    expect(transactionOutcome(true)).toBe('success');
+    expect(transactionOutcome(0)).toBe('failed');
+    expect(transactionOutcome(false)).toBe('failed');
+    // stored without a receipt
+    expect(transactionOutcome(null)).toBe('unknown');
+    expect(transactionOutcome(undefined)).toBe('unknown');
+    expect(transactionOutcome('0x1')).toBe('unknown');
   });
 });

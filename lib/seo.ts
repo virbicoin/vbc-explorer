@@ -180,9 +180,10 @@ export function buildTxMetadata(hash: string, tx?: TxSummary): Metadata {
     if (amount) segs.push(amount);
     if (tx.from) segs.push(`from ${shortenHex(tx.from)}`);
     if (tx.to) segs.push(`to ${shortenHex(tx.to)}`);
-    const status = tx.status === 0 ? 'failed' : 'succeeded';
+    // nothing is said about the outcome of a transaction stored without a receipt
+    const status = tx.status === 0 ? 'failed ' : tx.status === 1 ? 'succeeded ' : '';
     const detail = segs.length ? `${segs.join(' ')} — ` : '';
-    description = `Transaction ${hash} ${detail}${status} on the ${networkName} blockchain.`;
+    description = `Transaction ${hash} ${detail}${status}on the ${networkName} blockchain.`;
   }
 
   return buildEntityMetadata({
