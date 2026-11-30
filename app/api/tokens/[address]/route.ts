@@ -33,15 +33,10 @@ import {
 import { fillTimestamps } from '@/lib/api/v2/common';
 import { requireDb } from '@/lib/db/get-db';
 import { callContract } from '@/lib/web3/provider';
-import { readConfig } from '@/lib/config';
+import { readConfig, tokenLogoUrl } from '@/lib/config';
 import { displayTokenType, isNftTokenType } from '@/lib/contract/erc';
-import { formatTokenAmount, normalizeLegacyLogoUrl } from '@/lib/utils/format';
-import {
-  getSecurityHeaders,
-  sanitizeAddress,
-  sanitizeImageUrl,
-  validatePagination,
-} from '@/lib/security';
+import { formatTokenAmount } from '@/lib/utils/format';
+import { getSecurityHeaders, sanitizeAddress, validatePagination } from '@/lib/security';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
 import { rejectDeepPagination } from '@/lib/security/pagination';
 
@@ -271,14 +266,6 @@ async function tokenDetail(
     }
   };
   const tokenIdsOf = ownership ? groupTokensByHolder(ownership).holderTokens : null;
-  const { explorer } = readConfig();
-  const hostOf = (url: string | undefined) => {
-    try {
-      return url ? new URL(url).hostname : '';
-    } catch {
-      return '';
-    }
-  };
 
   return NextResponse.json({
     token: {
@@ -291,13 +278,10 @@ async function tokenDetail(
       totalSupply: amount(supply),
       totalSupplyRaw: supply,
       verified: contract?.verified === true,
-      // only an https address of a public host is passed on; an old explorer domain becomes this one
-      logoUrl: sanitizeImageUrl(
-        normalizeLegacyLogoUrl(
-          token.logoUrl || (typeof ownLogoUrl === 'string' ? ownLogoUrl : null),
-          hostOf(explorer?.url),
-          (explorer?.legacyUrls ?? []).map(hostOf).filter(Boolean)
-        )
+      // the operator's icon for this contract, else the token's own (https, public host)
+      logoUrl: tokenLogoUrl(
+        address,
+        token.logoUrl || (typeof ownLogoUrl === 'string' ? ownLogoUrl : null)
       ),
       hidden: token.hidden === true,
       hiddenReason: token.hiddenReason || null,

@@ -18,12 +18,15 @@ export interface MinimalConfig {
     name: string;
     symbol: string;
     decimals: number;
+    /** The icon config.json gives the coin (`/api/config/client`); a path on this site or a URL. */
+    icon?: string | null;
   };
   wrappedNative?: {
     address: `0x${string}`;
     name: string;
     symbol: string;
     decimals: number;
+    icon?: string | null;
   };
 }
 

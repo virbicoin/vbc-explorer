@@ -351,6 +351,18 @@ const priceData = await getNativePrice();
   - `tokenIcons` がシンボルだけのトークンはアイコンが消える。本番では SUGAR（OsatoNFT `0x117d3428a569c25b5d51f6d0a71d62255ac02a8e`）が該当するので、config.json の `tokenIcons` にそのアドレスのキーを足す
   - インデックス `tokens { holders: -1, address: 1 }` は worker の起動時に作られる。供給量（`storeSupply()`）と Launchpad のロゴは通常のジョブが埋める
 
+### トークンのアイコン（どの画面でもコントラクトのアドレスで決める）
+
+2026-11-30 に、トークン一覧（上の節）と同じ決め方を全画面にそろえた。それまで取引・アドレス・DEX の各画面は、画面側で `tokenIcons` をシンボルで引いていた（偽の「USDT」にも本物のアイコンが付く）。API ごとに別の取り方もしていた: `/api/dex/config` は存在しない `contracts` コレクションの `image_url` を読んでいてファームのロゴは常に空、`/api/dex/pairs` も同じコレクションとシンボルを引き、`/api/dex/pools/[address]` と `/api/tx/[hash]` はリクエストのたびにノードへ `logoUrl()` を聞いていた。
+
+- **ロゴを決めるのは `tokenLogoUrl(address, own)`（`lib/config.ts`）だけ。** 設定のアイコン（`configuredTokenIcon()`）→ トークン自身のロゴ（`sanitizeImageUrl()` と旧ドメインの置き換えを通す）の順。`address` が null ならチェーンのコイン。ロゴを返す API はすべてこれを通す: `/api/tokens`、`/api/tokens/[address]`、`/api/address/[address]/tokens`、`/api/tx/[hash]`、`/api/dex/tokens`、`/api/dex/pairs`、`/api/dex/pools/[address]`、`/api/dex/config`（ファームのプールとコイン）
+- 複数のトークンのロゴをまとめて引くときは `getTokenLogos(addresses)`（`lib/dex/cache-service.ts`）。`tokens` を 1 回検索するだけで、ノードには聞かない（トークン自身のロゴは Launchpad の同期が `tokens.logoUrl` に入れている）
+- **画面はシンボルでアイコンを引かない。** 描くのは `components/TokenIcon.tsx` だけ（API のロゴ、なければ頭文字）。ロゴとして描くのは、このサイトのパス（`/img/USDT.svg`）か `isValidImageUrl()` を通る https の URL だけ。画面ごとにアイコンの部品を書かない（DEX の 7 画面に同じ部品が別々にあった。約 390 行）
+- `/api/config/client` は `tokenIcons` の一覧を返さない。`currency.icon` と `dex.wrappedNative` / `rewardToken` / `tokens` の `icon` は `configuredTokenIcon()` の値。DEX 画面が自分で組み立てるコインの項目（`lib/dex/config.ts` の `getNativeToken()`）はこの `currency.icon` を `logoURI` に入れる
+- プールの一覧と分析の画面は、ロゴをトークンのアドレスで結び付ける（シンボルで結ぶと、ラップドコインを「VBC」と表示する行でロゴが外れる）
+- 色（`tokenIcons` の `color`。頭文字の背景と、一覧のロゴの縁）はシンボルで引いたまま。飾りであってロゴではない
+- テスト: `tests/api/tokens-list.test.ts`（`configuredTokenIcon` / `tokenLogoUrl` / `getTokenLogos`）、`tests/lib/token-icon.test.ts`。画面は TK01 で、ページごとのアイコン（画像か頭文字か）を headless Chromium で一覧して確かめる。ファームのタブはウォレットがつながらないと出ないので、読み取り専用の代役の `window.ethereum` を入れて開く
+
 ### DEX 価格セキュリティ
 - **オンチェーン価格導出**: VBC/USDT ペアはプールのリザーブ比率で価格を計算
 - 外部 API の操作による攻撃を防止
@@ -415,15 +427,16 @@ export async function GET(request: NextRequest) {
 - ジョブは `JOBS` の 1 つの表（名前・間隔・関数）。起動時に全ジョブを順に 1 回、そのあと各自のタイマー。前の回が終わっていなければ次の回は始めない。`--once` は 1 巡して終了する
 - 転送を読むのは `updateToken(address, kind, toBlock)` の 1 本。`kind` は `fungible`（VRC-20 と LP）か `nft`（VRC-721）で、保存済みの `type` から決める。`--update-single` も種類を見て読む（以前は VRC-20 を NFT として読み、`tokenId` に金額を入れた文書を書いていた）
 - 保有者の計算も `recomputeHolders()` の 1 本（BigInt。NFT は 1 回の転送で 1）。`percentage` は小数 2 桁で切り捨て。`tokens.holders` は dead アドレスを除いた数（行は残す。画面と一覧 API が同じ数を出す）
-- 供給量: NFT は mint の数。代替可能トークンはコントラクトの `totalSupply()`（`storeSupply()`。毎回読む。ラップドコインの預け入れは Transfer を出さず、ペアはゼロアドレスに最小流動性を固定するので、転送の合計とは合わない）。答えないときだけ保有者の合計
-- `--recompute-holders`: 転送が保存されている全トークンの保有者・保有者数・供給量を、保存済みの転送から作り直す（ノードのログは読まない）。転送が 1 件もないトークン（Launchpad の登録が作成者の残高だけ入れたもの）は触らない。数え方を変えたときに 1 回流す
+- 供給量: NFT は今ある ID の数（最後の受け取り手が burn アドレスでない ID。トークン画面と同じ `calculateNftOwnership()`。2026-11-30 までは mint の数で、焼却した ID も数えていたので、一覧とトークン画面で数が違った）。代替可能トークンはコントラクトの `totalSupply()`（`storeSupply()`。毎回読む。ラップドコインの預け入れは Transfer を出さず、ペアはゼロアドレスに最小流動性を固定するので、転送の合計とは合わない）。答えないときだけ保有者の合計
+- `--recompute-holders`: 転送が保存されている全トークンの保有者・保有者数・供給量を、保存済みの転送から作り直す（ノードのログは読まない）。転送が 1 件もないトークン（Launchpad の登録が作成者の残高だけ入れたもの）は触らない。数え方を変えたときに 1 回流す（NFT の供給量の数え方を変えた 2026-11-30 の版を入れたあとも 1 回。流すまで、焼却のあった NFT コレクションの一覧の供給量は mint の数のまま）
 - NFT の転送のキーは `tokenAddress + tokenId + blockNumber + to`（1 つの取引が複数の Transfer を出す。`transactionHash` だけをキーにすると失われる）。VRC-20 は `transactionHash + logIndex`（`lib/sync/token-transfers.ts`）
 - 新しいトークンの判定は `probeToken()` だけ: name・symbol・decimals が答えれば VRC-20、そうでなく `supportsInterface(0x80ac58cd)` が true なら VRC-721、false を返したときだけ `tokenURI(1)` を試す（revert したら試さない。判定を広げると再スキャンで登録が増える）
 - `Contract` の文書は sync が先に作る。無いときだけ `$setOnInsert` で足す（`ERC` は `ERC_CODES`。以前は VRC-721 に 3 = ERC223 を書いていた）
 - ABI は人が読める形式の 1 つの配列（`callContract` が解釈する）。JSON の ABI を足さない
 - 単発実行（フラグ付き）は終わったら `process.exit(0)` する。キャッシュのタイマーなどが残り、以前は終了しなかった
 - テストは `tests/tools/tokens.test.ts`（`main()` を通す）。ロジックを変えたら、TK01 で `~/tokens-refactor/` の `reset.js` → `tokens --once` → `export.js` の結果を前後で比べる
-- 残っている順序依存（未修正）: LP を LP 同期が先に登録すると `verified: true`・既定値なしの文書、スキャンが先だと `verified: false` の文書になる。Launchpad のトークンは、スキャンが先に登録すると `metadata` が入らない（`logoUrl` は 2026-11-30 から同期が追従する。`lib/launchpad/sync.ts`）
+- LP の登録は 1 本: LP 同期・スキャン・コントラクトが作ったコントラクトの採用のどれが先に見つけても、`registerTokenContract()` で登録して `markPair()` が LP として名前を付ける（2026-11-30 まで、LP 同期が先だと `verified: true`・既定値なしの別の形の文書になっていた）
+- 残っている順序依存（未修正）: Launchpad のトークンは、スキャンが先に登録すると `metadata` が入らない（`logoUrl` は 2026-11-30 から同期が追従する。`lib/launchpad/sync.ts`）
 
 ### トークン詳細 API（app/api/tokens/[address]/route.ts）
 

@@ -13,25 +13,17 @@
 import { NextRequest } from 'next/server';
 import { getChainStats } from '@/lib/stats';
 import { connectDB, Contract, Token, type IToken, type Plain } from '@/models/index';
-import { configuredTokenIcon, readConfig } from '@/lib/config';
+import { readConfig, tokenLogoUrl } from '@/lib/config';
 import { paginatedResponse } from '@/lib/api-response';
 import { displayTokenType, isNftTokenType } from '@/lib/contract/erc';
-import { formatTokenAmount, normalizeLegacyLogoUrl } from '@/lib/utils/format';
+import { formatTokenAmount } from '@/lib/utils/format';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
-import { escapeRegex, sanitizeImageUrl, validatePagination } from '@/lib/security/validation';
+import { escapeRegex, validatePagination } from '@/lib/security/validation';
 import { rejectDeepPagination } from '@/lib/security/pagination';
 
 /** The stored `type` strings of each filter (lib/contract/erc.ts knows the same spellings). */
 const VRC20_TYPES = ['VRC-20', 'ERC20'];
 const NFT_TYPES = ['VRC-721', 'ERC721', 'VRC721', 'VRC-1155', 'ERC1155', 'VRC1155'];
-
-const hostOf = (url: string | undefined): string => {
-  try {
-    return url ? new URL(url).hostname : '';
-  } catch {
-    return '';
-  }
-};
 
 export async function GET(request: NextRequest) {
   const limited = enforceRateLimit(request, 'api');
@@ -48,14 +40,6 @@ export async function GET(request: NextRequest) {
 
   await connectDB();
   const config = readConfig();
-  const explorerUrl = config.explorer?.url || '';
-  const legacyHosts = (config.explorer?.legacyUrls ?? []).map(hostOf).filter(Boolean);
-  // an icon path of config.json is served by this explorer
-  const iconUrl = (address: string | null) => {
-    const icon = configuredTokenIcon(address, config);
-    return icon && (icon.startsWith('/') ? `${explorerUrl}${icon}` : icon);
-  };
-
   const blacklist = config.blacklist ?? {};
   const symbols = blacklist.symbols ?? [];
   const filter = {
@@ -117,9 +101,7 @@ export async function GET(request: NextRequest) {
       totalSupply: supply,
       verified: verified.has(token.address),
       // the operator's icon for this contract, else the token's own (https, public host)
-      logoUrl:
-        iconUrl(token.address) ??
-        sanitizeImageUrl(normalizeLegacyLogoUrl(token.logoUrl, hostOf(explorerUrl), legacyHosts)),
+      logoUrl: tokenLogoUrl(token.address, token.logoUrl, config),
     };
   });
   const coin = stats && {
@@ -129,7 +111,7 @@ export async function GET(request: NextRequest) {
     type: 'Native',
     holders: stats.activeAddresses || 0,
     supply: stats.totalSupply === null ? 'N/A' : String(stats.totalSupply),
-    logoUrl: iconUrl(null),
+    logoUrl: tokenLogoUrl(null, null, config),
   };
 
   return paginatedResponse(coin ? [coin, ...rows] : rows, {

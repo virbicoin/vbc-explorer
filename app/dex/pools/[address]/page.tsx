@@ -2,7 +2,7 @@
 
 import { useEffect, useState, use, useMemo } from 'react';
 import Link from 'next/link';
-import Image from 'next/image';
+import TokenIcon from '@/components/TokenIcon';
 import { useDexConfig } from '@/hooks/useDexConfig';
 import { useTokenConfig } from '@/hooks/useTokenConfig';
 import {
@@ -15,52 +15,6 @@ import {
 } from '@heroicons/react/24/outline';
 
 const NATIVE_TOKEN_ADDRESS = '0x0000000000000000000000000000000000000000';
-
-function TokenIcon({
-  symbol,
-  logoURI,
-  size = 32,
-  getIcon,
-  getColor,
-}: {
-  symbol: string;
-  logoURI?: string;
-  size?: number;
-  getIcon: (symbol: string) => string | null;
-  getColor: (symbol: string) => string;
-}) {
-  // Priority: config icon > API logoURI > fallback
-  const iconPath = getIcon(symbol) || logoURI;
-  const color = getColor(symbol);
-
-  if (iconPath) {
-    return (
-      <div
-        className="rounded-full overflow-hidden border-2 border-gray-700 bg-gray-900 flex items-center justify-center"
-        style={{ width: size, height: size }}
-      >
-        <Image
-          src={iconPath}
-          alt={symbol}
-          width={size - 4}
-          height={size - 4}
-          className="object-contain"
-          unoptimized={iconPath.startsWith('http')}
-        />
-      </div>
-    );
-  }
-
-  // Fallback to gradient circle with initials
-  return (
-    <div
-      className={`rounded-full bg-gradient-to-br ${color} flex items-center justify-center text-white text-xs font-bold border-2 border-gray-700`}
-      style={{ width: size, height: size }}
-    >
-      {symbol.slice(0, 2)}
-    </div>
-  );
-}
 
 interface PoolDetails {
   address: string;
@@ -102,7 +56,7 @@ export default function PoolDetailPage({ params }: { params: Promise<{ address: 
   const [nativeSymbol, setNativeSymbol] = useState<string>('ETH');
 
   // Get token icon/color functions from config
-  const { getTokenIcon, getTokenColor } = useTokenConfig();
+  const { getTokenColor } = useTokenConfig();
 
   // Get wrapped native token address from config
   const { config: dexConfig } = useDexConfig();
@@ -207,14 +161,14 @@ export default function PoolDetailPage({ params }: { params: Promise<{ address: 
                   symbol={pool.token0.symbol}
                   logoURI={pool.token0.logoURI}
                   size={48}
-                  getIcon={getTokenIcon}
+                  className="bg-gray-900 border-2 border-gray-700"
                   getColor={getTokenColor}
                 />
                 <TokenIcon
                   symbol={pool.token1.symbol}
                   logoURI={pool.token1.logoURI}
                   size={48}
-                  getIcon={getTokenIcon}
+                  className="bg-gray-900 border-2 border-gray-700"
                   getColor={getTokenColor}
                 />
               </div>
@@ -365,7 +319,7 @@ export default function PoolDetailPage({ params }: { params: Promise<{ address: 
                 symbol={pool.token0.symbol}
                 logoURI={pool.token0.logoURI}
                 size={40}
-                getIcon={getTokenIcon}
+                className="bg-gray-900 border-2 border-gray-700"
                 getColor={getTokenColor}
               />
               <div>
@@ -380,7 +334,7 @@ export default function PoolDetailPage({ params }: { params: Promise<{ address: 
                 symbol={pool.token1.symbol}
                 logoURI={pool.token1.logoURI}
                 size={40}
-                getIcon={getTokenIcon}
+                className="bg-gray-900 border-2 border-gray-700"
                 getColor={getTokenColor}
               />
               <div>
@@ -402,7 +356,7 @@ export default function PoolDetailPage({ params }: { params: Promise<{ address: 
                 symbol={pool.token0.symbol}
                 logoURI={pool.token0.logoURI}
                 size={48}
-                getIcon={getTokenIcon}
+                className="bg-gray-900 border-2 border-gray-700"
                 getColor={getTokenColor}
               />
               <div>
@@ -449,7 +403,7 @@ export default function PoolDetailPage({ params }: { params: Promise<{ address: 
                 symbol={pool.token1.symbol}
                 logoURI={pool.token1.logoURI}
                 size={48}
-                getIcon={getTokenIcon}
+                className="bg-gray-900 border-2 border-gray-700"
                 getColor={getTokenColor}
               />
               <div>

@@ -1,81 +1,13 @@
 'use client';
 
 import { useState, useMemo } from 'react';
+import TokenIcon from '@/components/TokenIcon';
 import { formatEther, parseEther } from 'viem';
-import Image from 'next/image';
 import { useFarming, type PoolData } from '@/hooks/useFarming';
 import { useTokenConfig } from '@/hooks/useTokenConfig';
 import { useDexConfig } from '@/hooks/useDexConfig';
-import { isValidImageUrl } from '@/lib/security/validation';
 
 // Default color for unknown tokens
-const DEFAULT_COLOR = 'from-gray-500 to-gray-600';
-
-// Token Icon Component - uses config for icons/colors
-function FarmTokenIcon({
-  symbol,
-  logoURI,
-  size = 32,
-  getIcon,
-  getColor,
-}: {
-  symbol: string;
-  logoURI?: string;
-  size?: number;
-  getIcon: (symbol: string) => string | null;
-  getColor: (symbol: string) => string;
-}) {
-  const iconPath = getIcon(symbol);
-  const color = getColor(symbol);
-
-  // Priority: 1. Built-in icon from config, 2. logoURI from database (with security validation)
-  if (iconPath) {
-    return (
-      <div
-        className="rounded-full bg-gray-900 flex items-center justify-center border-2 border-gray-700 overflow-hidden"
-        style={{ width: size, height: size }}
-      >
-        <Image
-          src={iconPath}
-          alt={symbol}
-          width={size - 4}
-          height={size - 4}
-          className="object-contain"
-        />
-      </div>
-    );
-  }
-
-  // Use logoURI from token (e.g., Launchpad tokens) - validate URL for security
-  if (logoURI && isValidImageUrl(logoURI)) {
-    return (
-      <div
-        className="rounded-full bg-gray-900 flex items-center justify-center border-2 border-gray-700 overflow-hidden"
-        style={{ width: size, height: size }}
-      >
-        <Image
-          src={logoURI}
-          alt={symbol}
-          width={size - 4}
-          height={size - 4}
-          className="object-contain"
-          unoptimized
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className={`rounded-full bg-gradient-to-br ${color} flex items-center justify-center border-2 border-gray-700`}
-      style={{ width: size, height: size }}
-    >
-      <span className="font-bold text-white" style={{ fontSize: size * 0.4 }}>
-        {symbol.charAt(0)}
-      </span>
-    </div>
-  );
-}
 
 // Farm Pool Card Component - always expanded like Swap/Pool
 function FarmPoolCard({
@@ -90,7 +22,6 @@ function FarmPoolCard({
   onHarvest,
   loading,
   isConnected,
-  getTokenIcon,
   getTokenColor,
   displaySymbol,
   token0LogoURI,
@@ -107,7 +38,6 @@ function FarmPoolCard({
   onHarvest: () => void;
   loading: boolean;
   isConnected: boolean;
-  getTokenIcon: (symbol: string) => string | null;
   getTokenColor: (symbol: string) => string;
   displaySymbol: (symbol: string) => string;
   token0LogoURI?: string;
@@ -179,18 +109,18 @@ function FarmPoolCard({
         <div className="flex items-center gap-3">
           {/* Token Pair Icons - same style as Pool */}
           <div className="flex -space-x-2">
-            <FarmTokenIcon
+            <TokenIcon
               symbol={pool.token0Symbol}
               logoURI={token0LogoURI}
               size={32}
-              getIcon={getTokenIcon}
+              className="bg-gray-900 border-2 border-gray-700"
               getColor={getTokenColor}
             />
-            <FarmTokenIcon
+            <TokenIcon
               symbol={pool.token1Symbol}
               logoURI={token1LogoURI}
               size={32}
-              getIcon={getTokenIcon}
+              className="bg-gray-900 border-2 border-gray-700"
               getColor={getTokenColor}
             />
           </div>
@@ -381,12 +311,7 @@ export default function FarmContent() {
   } = useFarming();
 
   // Token configuration from config.json
-  const {
-    getTokenIcon,
-    getTokenColor,
-    displaySymbol,
-    isLoading: tokenConfigLoading,
-  } = useTokenConfig();
+  const { getTokenColor, displaySymbol, isLoading: tokenConfigLoading } = useTokenConfig();
 
   // DEX config for logo URIs
   const { config: dexConfig } = useDexConfig();
@@ -523,7 +448,6 @@ export default function FarmContent() {
                   onHarvest={() => harvest(pool.pid)}
                   loading={loading}
                   isConnected={isConnected}
-                  getTokenIcon={getTokenIcon}
                   getTokenColor={getTokenColor}
                   displaySymbol={displaySymbol}
                   token0LogoURI={logos?.token0LogoURI}

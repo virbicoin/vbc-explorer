@@ -24,9 +24,8 @@ import {
   getClientIp,
   getSecurityHeaders,
 } from '../../../../lib/security';
-import { loadConfig, getRewardSchedule } from '../../../../lib/config';
+import { loadConfig, getRewardSchedule, tokenLogoUrl } from '../../../../lib/config';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
-import { createWeb3FactoryClient, resolveFactoryToken } from '@/lib/launchpad/factory';
 import { minerRewardWei, transactionFeesWei } from '@/lib/reward-schedule';
 
 // Load configuration
@@ -230,15 +229,6 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const db = tryGetDb();
     let tokenTransfers: Array<Record<string, unknown>> = [];
 
-    // Get tokenIcons from config for centralized icon lookup
-    const tokenIcons =
-      (config as { tokenIcons?: Record<string, { icon?: string; color?: string }> }).tokenIcons ||
-      {};
-    const getIconUrl = (symbol: string): string | undefined => {
-      const iconCfg = tokenIcons[symbol];
-      return iconCfg?.icon || undefined;
-    };
-
     if (db) {
       const transfers = await db
         .collection('tokentransfers')
@@ -285,42 +275,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
             }
           }
 
-          // For tokens without a logo, ask the configured Launchpad factories (current and
-          // legacy, from config.json) for the on-chain metadata. This used a hardcoded address
-          // of the previous TokenFactoryV2, so tokens of the current factory got no logo.
-          const factoryClient = createWeb3FactoryClient();
-          for (const addr of tokenAddresses) {
-            const lowerAddr = addr.toLowerCase();
-            const info = tokenInfoMap.get(lowerAddr);
-            const symbolIconUrl = info ? getIconUrl(info.symbol) : undefined;
-
-            // If we have config icon, use that
-            if (symbolIconUrl) {
-              if (info) {
-                info.logoUrl = symbolIconUrl;
-                tokenInfoMap.set(lowerAddr, info);
-              }
-            }
-            // Otherwise try the Launchpad factories
-            else if (!info?.logoUrl) {
-              try {
-                const factoryToken = await resolveFactoryToken(lowerAddr, {
-                  client: factoryClient,
-                });
-                if (factoryToken?.logoUrl) {
-                  const existingInfo = tokenInfoMap.get(lowerAddr) || {
-                    name: factoryToken.name || 'Unknown Token',
-                    symbol: factoryToken.symbol || '???',
-                    decimals: factoryToken.decimals ?? 18,
-                    type: 'VRC-20',
-                  };
-                  existingInfo.logoUrl = factoryToken.logoUrl;
-                  tokenInfoMap.set(lowerAddr, existingInfo);
-                }
-              } catch {
-                // Not a Launchpad token, or the node did not answer
-              }
-            }
+          // the operator's icon for the contract, else the token's stored own logo
+          for (const [addr, info] of tokenInfoMap) {
+            info.logoUrl = tokenLogoUrl(addr, info.logoUrl) ?? undefined;
           }
         }
 

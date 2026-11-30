@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { connectDB } from '@/models/index';
 import { tryGetDb } from '@/lib/db/get-db';
-import { loadConfig } from '@/lib/config';
+import { loadConfig, tokenLogoUrl } from '@/lib/config';
 import { fetchDexConfig, setMinimalConfig, getNativeToken } from '@/lib/dex/contract-service';
 import { callContract } from '@/lib/web3/provider';
 
@@ -215,18 +215,10 @@ export async function GET() {
     const RPC_URL =
       appConfig.network?.rpcUrl || appConfig.web3Provider?.url || 'http://localhost:8545';
 
-    // Get tokenIcons from config for icon lookup
-    const tokenIcons =
-      (appConfig as { tokenIcons?: Record<string, { icon?: string; color?: string }> })
-        .tokenIcons || {};
-    const nativeSymbol = appConfig.currency?.symbol || 'ETH';
-    const nativeIconConfig = tokenIcons[nativeSymbol] || {};
-
-    // Get native token info from config with icon from tokenIcons
+    // The chain's coin with the icon config.json gives it
     const nativeToken = getNativeToken({
       ...appConfig.currency,
-      icon: nativeIconConfig.icon,
-      color: nativeIconConfig.color,
+      icon: tokenLogoUrl(null) ?? undefined,
     });
 
     // Get tokens that have pairs (also returns wrapped native address)
@@ -275,94 +267,9 @@ export async function GET() {
           })
           .toArray();
 
-        // Get contracts for image_url (from contracts collection)
-        const dbContracts = await db
-          .collection('contracts')
-          .find({
-            address: { $in: pairTokenAddresses },
-          })
-          .toArray();
-
-        // Create a map for quick lookup
-        const contractsMap = new Map(dbContracts.map((c) => [c.address.toLowerCase(), c]));
-
-        // Try to get logoUrl directly from token contracts (works for launchpad tokens)
-        const logoUrlCache = new Map<string, string>();
-
-        // Get logoUrl from token contracts in parallel
-        const logoPromises = pairTokenAddresses.map(async (tokenAddr) => {
-          try {
-            const tokenContract = {
-              abi: ERC20_ABI as readonly unknown[],
-              address: tokenAddr as string,
-            };
-            const logoUrl = (await callContract(
-              tokenContract.abi,
-              tokenContract.address,
-              'logoUrl',
-              []
-            )) as string;
-            if (logoUrl && logoUrl !== '') {
-              return { address: tokenAddr.toLowerCase(), logoUrl };
-            }
-          } catch {
-            // Token doesn't have logoUrl function, ignore
-          }
-          return null;
-        });
-
-        const logoResults = await Promise.all(logoPromises);
-        for (const result of logoResults) {
-          if (result) {
-            logoUrlCache.set(result.address, result.logoUrl);
-          }
-        }
-
-        // Build a map of configured token icons from tokenIcons in config.json
-        const tokenIcons =
-          (appConfig as { tokenIcons?: Record<string, { icon?: string; color?: string }> })
-            .tokenIcons || {};
-        const configuredTokenIcons = new Map<string, { icon?: string; color?: string }>();
-
-        // Helper to get icon config by symbol
-        const getIconBySymbol = (symbol: string) => tokenIcons[symbol] || {};
-
-        // Add wrapped native icon
-        if (appConfig.dex?.wrappedNative?.address && appConfig.dex.wrappedNative.symbol) {
-          const iconCfg = getIconBySymbol(appConfig.dex.wrappedNative.symbol);
-          configuredTokenIcons.set(appConfig.dex.wrappedNative.address.toLowerCase(), iconCfg);
-        }
-
-        // Add reward token icon
-        if (appConfig.dex?.rewardToken?.address && appConfig.dex.rewardToken.symbol) {
-          const iconCfg = getIconBySymbol(appConfig.dex.rewardToken.symbol);
-          configuredTokenIcons.set(appConfig.dex.rewardToken.address.toLowerCase(), iconCfg);
-        }
-
-        // Add additional configured tokens
-        if (appConfig.dex?.tokens) {
-          for (const [, tokenData] of Object.entries(
-            appConfig.dex.tokens as Record<string, { address: string; symbol?: string }>
-          )) {
-            if (tokenData.address && tokenData.symbol) {
-              const iconCfg = getIconBySymbol(tokenData.symbol);
-              configuredTokenIcons.set(tokenData.address.toLowerCase(), iconCfg);
-            }
-          }
-        }
-
         for (const token of dbTokens) {
-          const contractInfo = contractsMap.get(token.address.toLowerCase());
-          const configuredIcon = configuredTokenIcons.get(token.address.toLowerCase());
-          // Also check tokenIcons directly by symbol
-          const symbolIconCfg = getIconBySymbol(token.symbol);
-          // Priority: 1. config.json icon by symbol, 2. TokenFactoryV2 logoUrl, 3. contracts collection image_url, 4. config.json icon by address
-          const logoURI =
-            symbolIconCfg.icon ||
-            logoUrlCache.get(token.address.toLowerCase()) ||
-            contractInfo?.image_url ||
-            configuredIcon?.icon ||
-            undefined;
+          // the icon config.json gives the contract, else the token's own logo as stored
+          const logoURI = tokenLogoUrl(token.address, token.logoUrl) ?? undefined;
           // Use decimals from DB, only default to 18 if undefined/null (not if 0)
           const decimals =
             token.decimals !== undefined && token.decimals !== null ? token.decimals : 18;
@@ -404,17 +311,14 @@ export async function GET() {
                   () => ''
                 ),
               ]);
-              const symbolStr = String(symbol);
-              // Priority: 1. config.json icon by symbol, 2. on-chain logoUrl (Launchpad tokens)
-              const logoURI =
-                getIconBySymbol(symbolStr).icon ||
-                (logoUrl && String(logoUrl) !== '' ? String(logoUrl) : undefined);
               return {
                 address: addr as `0x${string}`,
                 name: String(name),
-                symbol: symbolStr,
+                symbol: String(symbol),
                 decimals: Number(decimals),
-                logoURI,
+                // the icon config.json gives the contract, else the logo the token names itself
+                logoURI:
+                  tokenLogoUrl(addr, typeof logoUrl === 'string' ? logoUrl : null) ?? undefined,
               };
             } catch (err) {
               console.error(`Error fetching token info for ${addr}:`, err);

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import TokenIcon from '@/components/TokenIcon';
 import {
   createChart,
   IChartApi,
@@ -10,15 +11,12 @@ import {
   CandlestickSeries,
   ISeriesApi,
 } from 'lightweight-charts';
-import Image from 'next/image';
 import { useDexConfig } from '@/hooks/useDexConfig';
 import { useTokenConfig } from '@/hooks/useTokenConfig';
-import { isValidImageUrl } from '@/lib/security/validation';
 
 const NATIVE_TOKEN_ADDRESS = '0x0000000000000000000000000000000000000000';
 
 // Default color for unknown tokens
-const DEFAULT_COLOR = 'from-gray-500 to-gray-600';
 
 interface PriceData {
   time: Time;
@@ -47,72 +45,6 @@ interface TradingPair {
   price: number;
   priceInverse: number;
   liquidity: string;
-}
-
-// Token Icon Component
-function TokenIcon({
-  symbol,
-  logoURI,
-  size = 24,
-  getIcon,
-  getColor,
-}: {
-  symbol: string;
-  logoURI?: string;
-  size?: number;
-  getIcon: (symbol: string) => string | null;
-  getColor: (symbol: string) => string;
-}) {
-  const iconPath = getIcon(symbol);
-  const color = getColor(symbol) || DEFAULT_COLOR;
-
-  // Priority: 1. Config icon, 2. logoURI from database (with security validation)
-  if (iconPath) {
-    return (
-      <div
-        className={`rounded-full bg-gradient-to-br ${color} flex items-center justify-center shadow-md overflow-hidden`}
-        style={{ width: size, height: size }}
-      >
-        <Image
-          src={iconPath}
-          alt={symbol}
-          width={size - 4}
-          height={size - 4}
-          className="object-contain"
-        />
-      </div>
-    );
-  }
-
-  // Use logoURI from database (e.g., Launchpad tokens) - validate URL for security
-  if (logoURI && isValidImageUrl(logoURI)) {
-    return (
-      <div
-        className={`rounded-full bg-gradient-to-br ${color} flex items-center justify-center shadow-md overflow-hidden`}
-        style={{ width: size, height: size }}
-      >
-        <Image
-          src={logoURI}
-          alt={symbol}
-          width={size - 4}
-          height={size - 4}
-          className="object-contain"
-          unoptimized
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className={`rounded-full bg-gradient-to-br ${color} flex items-center justify-center shadow-md`}
-      style={{ width: size, height: size }}
-    >
-      <span className="font-bold text-white" style={{ fontSize: size * 0.4 }}>
-        {symbol.charAt(0)}
-      </span>
-    </div>
-  );
 }
 
 type TimeFrame = '15m' | '1h' | '4h' | '1d' | '1w';
@@ -211,7 +143,7 @@ export function TradingChart({
   const wrappedNativeAddress = dexConfig?.contracts?.wrappedNative?.toLowerCase() || '';
 
   // Get token icons/colors from config
-  const { getTokenIcon, getTokenColor } = useTokenConfig();
+  const { getTokenColor } = useTokenConfig();
 
   const [pairs, setPairs] = useState<TradingPair[]>([]);
   const [selectedPair, setSelectedPair] = useState<TradingPair | null>(null);
@@ -543,14 +475,14 @@ export function TradingChart({
                   symbol={selectedPair.baseToken.symbol}
                   logoURI={selectedPair.baseToken.logoURI}
                   size={24}
-                  getIcon={getTokenIcon}
+                  className="shadow-md"
                   getColor={getTokenColor}
                 />
                 <TokenIcon
                   symbol={selectedPair.quoteToken.symbol}
                   logoURI={selectedPair.quoteToken.logoURI}
                   size={24}
-                  getIcon={getTokenIcon}
+                  className="shadow-md"
                   getColor={getTokenColor}
                 />
               </div>

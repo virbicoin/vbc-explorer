@@ -3,6 +3,8 @@ import os from 'os';
 import path from 'path';
 import { resolveFeatures, type Features } from './features';
 import { MissingMongoUriError } from './db/uri';
+import { sanitizeImageUrl } from './security/validation';
+import { normalizeLegacyLogoUrl } from './utils/format';
 import {
   parseRewardSchedule,
   type RewardSchedule,
@@ -632,6 +634,33 @@ export function configuredTokenIcon(
     ...Object.values(config.dex?.tokens ?? {}),
   ];
   return iconOf(own.find((token) => token?.address?.toLowerCase() === wanted)?.symbol);
+}
+
+const hostOf = (url: string | undefined): string => {
+  try {
+    return url ? new URL(url).hostname : '';
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * The logo the APIs give for a token: the icon config.json gives its contract
+ * (configuredTokenIcon(); a path there is served by this explorer), else the logo the token names
+ * itself (`own`, as stored from the chain). The token's own one is passed on only when it is an
+ * https address of a public host, and a retired explorer host in it (`explorer.legacyUrls`)
+ * becomes the current one. `address` null is the chain's coin.
+ */
+export function tokenLogoUrl(
+  address: string | null,
+  own?: string | null,
+  config: AppConfig = readConfig()
+): string | null {
+  const explorerUrl = config.explorer?.url || '';
+  const icon = configuredTokenIcon(address, config);
+  if (icon) return icon.startsWith('/') ? `${explorerUrl}${icon}` : icon;
+  const legacyHosts = (config.explorer?.legacyUrls ?? []).map(hostOf).filter(Boolean);
+  return sanitizeImageUrl(normalizeLegacyLogoUrl(own, hostOf(explorerUrl), legacyHosts));
 }
 
 export const getCurrencyName = (): string => {

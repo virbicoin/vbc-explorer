@@ -1,9 +1,9 @@
 'use client';
 
 import { useState, useMemo, useCallback, useEffect } from 'react';
+import TokenIcon from '@/components/TokenIcon';
 import { useAccount, useReadContract, useReadContracts } from 'wagmi';
 import { type Address } from 'viem';
-import Image from 'next/image';
 import { TokenInput, SlippageSettings } from './index';
 import {
   type Token,
@@ -35,76 +35,9 @@ import { useDexTokens } from '@/hooks/useDexTokens';
 import { useTokenConfig } from '@/hooks/useTokenConfig';
 import { useDexConfig } from '@/hooks/useDexConfig';
 import { ERC20ABI } from '@/abi/TokenFactoryABI';
-import { isValidImageUrl } from '@/lib/security/validation';
 
 // Default color for unknown tokens
 const DEFAULT_TOKEN_COLOR = 'from-gray-500 to-gray-600';
-
-// Token Icon Component for Pool - uses config for icons/colors
-function PoolTokenIcon({
-  symbol,
-  logoURI,
-  size = 20,
-  getIcon,
-  getColor,
-}: {
-  symbol: string;
-  logoURI?: string;
-  size?: number;
-  getIcon: (symbol: string) => string | null;
-  getColor: (symbol: string) => string;
-}) {
-  const iconPath = getIcon(symbol);
-  const color = getColor(symbol);
-
-  // Priority: 1. Built-in icon from config, 2. logoURI from database (with security validation)
-  if (iconPath) {
-    return (
-      <div
-        className={`rounded-full bg-gradient-to-br ${color} flex items-center justify-center border-2 border-gray-800 overflow-hidden`}
-        style={{ width: size, height: size }}
-      >
-        <Image
-          src={iconPath}
-          alt={symbol}
-          width={size - 4}
-          height={size - 4}
-          className="object-contain"
-        />
-      </div>
-    );
-  }
-
-  // Use logoURI from token (e.g., Launchpad tokens) - validate URL for security
-  if (logoURI && isValidImageUrl(logoURI)) {
-    return (
-      <div
-        className={`rounded-full bg-gradient-to-br ${color} flex items-center justify-center border-2 border-gray-800 overflow-hidden`}
-        style={{ width: size, height: size }}
-      >
-        <Image
-          src={logoURI}
-          alt={symbol}
-          width={size - 4}
-          height={size - 4}
-          className="object-contain"
-          unoptimized
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className={`rounded-full bg-gradient-to-br ${color} flex items-center justify-center border-2 border-gray-800`}
-      style={{ width: size, height: size }}
-    >
-      <span className="font-bold text-white" style={{ fontSize: size * 0.4 }}>
-        {symbol.charAt(0)}
-      </span>
-    </div>
-  );
-}
 
 type Tab = 'add' | 'remove';
 
@@ -241,7 +174,6 @@ export function PoolContent({
   // Token configuration from config.json
   const {
     config: tokenConfig,
-    getTokenIcon,
     getTokenColor,
     displaySymbol,
     isLoading: tokenConfigLoading,
@@ -1146,18 +1078,18 @@ export function PoolContent({
                 </div>
                 <div className="text-sm text-gray-500 flex items-center gap-2">
                   <div className="flex -space-x-1">
-                    <PoolTokenIcon
+                    <TokenIcon
                       symbol={tokenA.symbol}
                       logoURI={tokenA.logoURI}
                       size={20}
-                      getIcon={getTokenIcon}
+                      className="border-2 border-gray-800"
                       getColor={getTokenColor}
                     />
-                    <PoolTokenIcon
+                    <TokenIcon
                       symbol={tokenB?.symbol || '?'}
                       logoURI={tokenB?.logoURI}
                       size={20}
-                      getIcon={getTokenIcon}
+                      className="border-2 border-gray-800"
                       getColor={getTokenColor}
                     />
                   </div>
@@ -1352,18 +1284,18 @@ export function PoolContent({
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3">
                     <div className="flex -space-x-2">
-                      <PoolTokenIcon
+                      <TokenIcon
                         symbol={position.token0.symbol}
                         logoURI={position.token0.logoURI}
                         size={32}
-                        getIcon={getTokenIcon}
+                        className="border-2 border-gray-800"
                         getColor={getTokenColor}
                       />
-                      <PoolTokenIcon
+                      <TokenIcon
                         symbol={position.token1.symbol}
                         logoURI={position.token1.logoURI}
                         size={32}
-                        getIcon={getTokenIcon}
+                        className="border-2 border-gray-800"
                         getColor={getTokenColor}
                       />
                     </div>

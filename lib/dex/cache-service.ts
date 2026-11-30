@@ -11,6 +11,7 @@ import {
   loadConfig,
   hasChainSettings,
   setChainSettings,
+  tokenLogoUrl,
   type DexConfig,
   type FarmPoolConfig,
   type LPTokenConfig,
@@ -19,7 +20,9 @@ import {
 import { MASTER_CHEF_ABI } from '@/abi/MasterChefABI';
 import { callContract } from '@/lib/web3/provider';
 import { apiCache, CACHE_TTL } from '@/lib/cache';
-import { connectDB, DexSwap } from '@/models/index';
+import { connectDB, DexSwap, Token } from '@/models/index';
+import dbConnect from '@/lib/db';
+import { logger } from '@/lib/logger';
 import { getNativePrice } from '@/lib/price-service';
 import type { PriceData } from '@/lib/price-service';
 import { getTokenPriceUsd } from '@/lib/dex/priceUtils';
@@ -320,6 +323,34 @@ function getBlacklistedLPAddresses(): Set<string> {
   });
 
   return blacklistedLPs;
+}
+
+/**
+ * The logo of each of these token contracts as the APIs give it (tokenLogoUrl() in lib/config.ts:
+ * the icon config.json gives the contract, else the logo the token names itself, which the token
+ * jobs keep in `tokens`). One query and no request to the node; a token without a logo is absent
+ * from the map. Keys are lowercase addresses.
+ */
+export async function getTokenLogos(addresses: string[]): Promise<Map<string, string>> {
+  const wanted = [...new Set(addresses.map((address) => address.toLowerCase()))];
+  const stored = new Map<string, string | null>();
+  try {
+    await dbConnect();
+    const tokens = (await Token.find({ address: { $in: wanted } })
+      .select('address logoUrl')
+      .lean()) as Array<{ address: string; logoUrl?: string | null }>;
+    for (const token of tokens) stored.set(token.address, token.logoUrl ?? null);
+  } catch (error) {
+    // without the database the icons of config.json remain
+    logger.warn('Could not read token logos from the database', { error });
+  }
+  const config = loadConfig();
+  const logos = new Map<string, string>();
+  for (const address of wanted) {
+    const logo = tokenLogoUrl(address, stored.get(address), config);
+    if (logo) logos.set(address, logo);
+  }
+  return logos;
 }
 
 /**

@@ -169,7 +169,7 @@
       "icon": "/img/USDC.svg",
       "color": "from-blue-400 to-blue-500"
     },
-    "_comment": "Token icons and gradient colors. A key is a contract address, or the symbol of the chain's coin and of the DEX's own tokens (dex.wrappedNative, dex.rewardToken, dex.tokens), which are matched by their address. The token list gives no token an icon for its symbol alone."
+    "_comment": "Token icons and gradient colors. A key is a contract address, or the symbol of the chain's coin and of the DEX's own tokens (dex.wrappedNative, dex.rewardToken, dex.tokens), which are matched by their address. No page gives a token an icon for its symbol alone. The color (behind a letter icon and around a logo) goes by symbol."
   },
   "blacklist": {
     "symbols": ["TEST", "FIX", "FIX2"],

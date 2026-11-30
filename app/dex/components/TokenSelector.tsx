@@ -1,10 +1,9 @@
 'use client';
 
 import { useState, useCallback } from 'react';
-import Image from 'next/image';
+import TokenIcon from '@/components/TokenIcon';
 import { type Token, DEFAULT_TOKENS } from '@/lib/dex/config';
 import { useTokenConfig } from '@/hooks/useTokenConfig';
-import { isValidImageUrl } from '@/lib/security/validation';
 
 interface TokenSelectorProps {
   selectedToken: Token;
@@ -14,71 +13,6 @@ interface TokenSelectorProps {
 }
 
 // Default color for unknown tokens
-const DEFAULT_COLOR = 'from-gray-500 to-gray-600';
-
-// Token Icon Component
-function TokenIcon({
-  token,
-  size = 28,
-  getIcon,
-  getColor,
-}: {
-  token: Token;
-  size?: number;
-  getIcon: (symbol: string) => string | null;
-  getColor: (symbol: string) => string;
-}) {
-  const iconPath = getIcon(token.symbol);
-  const color = getColor(token.symbol) || DEFAULT_COLOR;
-
-  // Priority: 1. Config icon, 2. logoURI from database (with security validation)
-  if (iconPath) {
-    return (
-      <div
-        className={`rounded-full bg-gradient-to-br ${color} flex items-center justify-center shadow-md overflow-hidden`}
-        style={{ width: size, height: size }}
-      >
-        <Image
-          src={iconPath}
-          alt={token.symbol}
-          width={size - 4}
-          height={size - 4}
-          className="object-contain"
-        />
-      </div>
-    );
-  }
-
-  // Use logoURI from database (e.g., Launchpad tokens) - validate URL for security
-  if (token.logoURI && isValidImageUrl(token.logoURI)) {
-    return (
-      <div
-        className={`rounded-full bg-gradient-to-br ${color} flex items-center justify-center shadow-md overflow-hidden`}
-        style={{ width: size, height: size }}
-      >
-        <Image
-          src={token.logoURI}
-          alt={token.symbol}
-          width={size - 4}
-          height={size - 4}
-          className="object-contain"
-          unoptimized
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className={`rounded-full bg-gradient-to-br ${color} flex items-center justify-center shadow-md`}
-      style={{ width: size, height: size }}
-    >
-      <span className="font-bold text-white" style={{ fontSize: size * 0.4 }}>
-        {token.symbol.charAt(0)}
-      </span>
-    </div>
-  );
-}
 
 export function TokenSelector({
   selectedToken,
@@ -88,7 +22,7 @@ export function TokenSelector({
 }: TokenSelectorProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const { getTokenIcon, getTokenColor } = useTokenConfig();
+  const { getTokenColor } = useTokenConfig();
 
   const handleSelect = useCallback(
     (token: Token) => {
@@ -136,9 +70,10 @@ export function TokenSelector({
         className="flex items-center gap-2 px-4 py-3 bg-gray-700/80 hover:bg-gray-600/80 rounded-xl transition-all border border-gray-600 hover:border-gray-500 shadow-lg"
       >
         <TokenIcon
-          token={selectedToken}
+          symbol={selectedToken.symbol}
+          logoURI={selectedToken.logoURI}
           size={28}
-          getIcon={getTokenIcon}
+          className="shadow-md"
           getColor={getTokenColor}
         />
         <span className="font-semibold text-white">{selectedToken.symbol}</span>
@@ -225,9 +160,10 @@ export function TokenSelector({
                     }`}
                   >
                     <TokenIcon
-                      token={token}
+                      symbol={token.symbol}
+                      logoURI={token.logoURI}
                       size={36}
-                      getIcon={getTokenIcon}
+                      className="shadow-md"
                       getColor={getTokenColor}
                     />
                     <div className="text-left flex-1">

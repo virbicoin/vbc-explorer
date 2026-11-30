@@ -127,7 +127,7 @@ export default function AddressPage({ params }: { params: Promise<{ address: str
   } | null>(null);
 
   // Get token icon/color functions from config
-  const { getTokenIcon, getTokenColor } = useTokenConfig();
+  const { getTokenColor } = useTokenConfig();
 
   useEffect(() => {
     const fetchConfig = async () => {
@@ -1396,8 +1396,8 @@ export default function AddressPage({ params }: { params: Promise<{ address: str
                         </thead>
                         <tbody className="divide-y divide-gray-600">
                           {tokenHoldings.map((token) => {
-                            // Prefer logoUrl from API (Launchpad tokens), fallback to config
-                            const iconUrl = token.logoUrl || getTokenIcon(token.symbol);
+                            // the API gives the icon: one configured for the contract or the token's own
+                            const iconUrl = token.logoUrl;
                             return (
                               <tr
                                 key={token.address}

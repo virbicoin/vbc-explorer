@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { formatUnits, isAddress } from 'viem';
 import { callContract } from '@/lib/web3/provider';
 import { loadConfig } from '@/lib/config';
-import { getCachedPoolStats } from '@/lib/dex/cache-service';
+import { getCachedPoolStats, getTokenLogos } from '@/lib/dex/cache-service';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -19,7 +19,6 @@ const ERC20_ABI = [
   'function symbol() external view returns (string)',
   'function name() external view returns (string)',
   'function decimals() external view returns (uint8)',
-  'function logoUrl() external view returns (string)',
 ];
 
 export async function GET(request: Request, { params }: { params: Promise<{ address: string }> }) {
@@ -78,39 +77,10 @@ export async function GET(request: Request, { params }: { params: Promise<{ addr
     const price = reserve1Num / reserve0Num;
     const priceInverse = reserve0Num / reserve1Num;
 
-    // Get tokenIcons from config for centralized icon lookup
-    const tokenIcons =
-      (appConfig as { tokenIcons?: Record<string, { icon?: string }> }).tokenIcons || {};
-    const getConfigIcon = (symbol: string): string | undefined => {
-      return tokenIcons[symbol]?.icon;
-    };
-
-    // Fetch logoURL for tokens - first from config, then directly from token contract
-    let logoUrl0: string | undefined = getConfigIcon(symbol0);
-    let logoUrl1: string | undefined = getConfigIcon(symbol1);
-
-    // Try to get logoUrl directly from token contracts (works for all launchpad tokens)
-    if (!logoUrl0) {
-      try {
-        const logo = await callContract(ERC20_ABI, token0Address, 'logoUrl');
-        if (logo && logo !== '') {
-          logoUrl0 = logo;
-        }
-      } catch {
-        // Token doesn't have logoUrl function
-      }
-    }
-
-    if (!logoUrl1) {
-      try {
-        const logo = await callContract(ERC20_ABI, token1Address, 'logoUrl');
-        if (logo && logo !== '') {
-          logoUrl1 = logo;
-        }
-      } catch {
-        // Token doesn't have logoUrl function
-      }
-    }
+    // Each token's logo, by contract address
+    const logos = await getTokenLogos([token0Address, token1Address]);
+    const logoUrl0 = logos.get(token0Address.toLowerCase());
+    const logoUrl1 = logos.get(token1Address.toLowerCase());
 
     // Calculate USD values
     // For pools with stablecoins (USDT/USDC), use the stablecoin reserve to value the other token

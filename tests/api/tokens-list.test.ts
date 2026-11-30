@@ -1,7 +1,7 @@
 /**
  * /api/tokens: the list of the Tokens page, built from the `tokens` collection alone, and the
- * icons config.json gives tokens (configuredTokenIcon). mongodb-memory-server; a call to the node
- * fails the test.
+ * icons config.json gives tokens (configuredTokenIcon, tokenLogoUrl, getTokenLogos).
+ * mongodb-memory-server; a call to the node fails the test.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import mongoose from 'mongoose';
@@ -66,7 +66,8 @@ vi.mock('@/lib/web3/provider', async (original) => ({
 }));
 
 import { GET } from '@/app/api/tokens/route';
-import { configuredTokenIcon, type AppConfig } from '@/lib/config';
+import { configuredTokenIcon, tokenLogoUrl, type AppConfig } from '@/lib/config';
+import { getTokenLogos } from '@/lib/dex/cache-service';
 
 let mongod: MongoMemoryServer;
 let ipCounter = 0;
@@ -387,5 +388,59 @@ describe('configuredTokenIcon', () => {
     expect(configuredTokenIcon(FAKE_USDT, config)).toBeNull();
     expect(configuredTokenIcon(OWN_LOGO, { ...config, tokenIcons: undefined })).toBeNull();
     expect(configuredTokenIcon(null, { ...config, tokenIcons: {} })).toBeNull();
+  });
+});
+
+describe('tokenLogoUrl', () => {
+  const config = CONFIG as unknown as AppConfig;
+
+  it('prefers the icon of config.json for the contract, served by this explorer', () => {
+    expect(tokenLogoUrl(USDT, 'https://img.example/other.png', config)).toBe(
+      'https://explorer.example/img/USDT.svg'
+    );
+    expect(tokenLogoUrl(null, null, config)).toBe('https://explorer.example/img/COIN.svg');
+    // a full URL in config.json is used as it is; without explorer.url a path stays a path
+    expect(tokenLogoUrl(PINNED, null, config)).toBe('https://cdn.example/cats.webp');
+    expect(tokenLogoUrl(USDT, null, { ...config, explorer: undefined })).toBe('/img/USDT.svg');
+  });
+
+  it("passes on the token's own logo only as an https address of a public host", () => {
+    expect(tokenLogoUrl(FAKE_USDT, 'https://img.example/fake.png', config)).toBe(
+      'https://img.example/fake.png'
+    );
+    expect(tokenLogoUrl(FAKE_USDT, 'https://old.example/img/X.svg', config)).toBe(
+      'https://explorer.example/img/X.svg'
+    );
+    for (const own of [
+      'http://127.0.0.1:2375/version',
+      '/api/stats',
+      'javascript:alert(1)',
+      '',
+      null,
+      undefined,
+    ]) {
+      expect(tokenLogoUrl(FAKE_USDT, own, config)).toBeNull();
+    }
+  });
+});
+
+describe('getTokenLogos', () => {
+  it('gives the DEX APIs the same logos, read from the database in one go', async () => {
+    const logos = await getTokenLogos([
+      WRAPPED.toUpperCase().replace('0X', '0x'),
+      USDT,
+      USDT,
+      FAKE_USDT,
+      OWN_LOGO,
+      OLD_HOST_LOGO,
+      BAD_LOGO,
+      pad('404'),
+    ]);
+    expect(Object.fromEntries(logos)).toEqual({
+      [WRAPPED]: 'https://explorer.example/img/COIN.svg',
+      [USDT]: 'https://explorer.example/img/USDT.svg',
+      [OWN_LOGO]: 'https://img.example/own.png',
+      [OLD_HOST_LOGO]: 'https://explorer.example/img/OLD.svg',
+    });
   });
 });

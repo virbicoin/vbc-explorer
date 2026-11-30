@@ -2,60 +2,11 @@
 
 import { useEffect, useState, useMemo } from 'react';
 import Link from 'next/link';
-import Image from 'next/image';
+import TokenIcon from '@/components/TokenIcon';
 import { useDexConfig } from '@/hooks/useDexConfig';
 import { useTokenConfig } from '@/hooks/useTokenConfig';
-import { isValidImageUrl } from '@/lib/security/validation';
 
 const NATIVE_TOKEN_ADDRESS = '0x0000000000000000000000000000000000000000';
-
-function TokenIcon({
-  symbol,
-  logoURI,
-  size = 32,
-  getIcon,
-  getColor,
-}: {
-  symbol: string;
-  logoURI?: string;
-  size?: number;
-  getIcon: (symbol: string) => string | null;
-  getColor: (symbol: string) => string;
-}) {
-  // First priority: logoURI from API (for Launchpad tokens) - validate for security
-  // Second priority: icon from config (for native/fixed tokens)
-  const validatedLogoURI = logoURI && isValidImageUrl(logoURI) ? logoURI : null;
-  const iconPath = validatedLogoURI || getIcon(symbol);
-  const color = getColor(symbol);
-
-  if (iconPath) {
-    return (
-      <div
-        className="rounded-full overflow-hidden border-2 border-gray-700 bg-gray-900 flex items-center justify-center"
-        style={{ width: size, height: size }}
-      >
-        <Image
-          src={iconPath}
-          alt={symbol}
-          width={size - 4}
-          height={size - 4}
-          className="object-contain"
-          unoptimized={iconPath.startsWith('http')}
-        />
-      </div>
-    );
-  }
-
-  // Fallback to gradient circle with initials
-  return (
-    <div
-      className={`rounded-full bg-gradient-to-br ${color} flex items-center justify-center text-white text-xs font-bold border-2 border-gray-700`}
-      style={{ width: size, height: size }}
-    >
-      {symbol.slice(0, 2)}
-    </div>
-  );
-}
 
 interface Pool {
   id: string;
@@ -88,7 +39,7 @@ export default function PoolsPage() {
   const [nativeSymbol, setNativeSymbol] = useState<string>('');
 
   // Get token icon/color functions from config
-  const { getTokenIcon, getTokenColor } = useTokenConfig();
+  const { getTokenColor } = useTokenConfig();
 
   // Get wrapped native token address from config
   const { config: dexConfig } = useDexConfig();
@@ -118,15 +69,15 @@ export default function PoolsPage() {
         const pairsData = await pairsRes.json();
         const externalPrice = await externalPriceRes.json();
 
-        // Build a map of symbol -> logoURI from pairs API
-        const logoURIMap: Record<string, string> = {};
+        // The logo of each token of the pairs, by its contract address (two tokens can share a
+        // symbol, and the wrapped coin is shown under the coin's symbol)
+        const logoByAddress: Record<string, string> = {};
         if (pairsData.success && pairsData.data?.pairs) {
           for (const pair of pairsData.data.pairs) {
-            if (pair.baseToken?.symbol && pair.baseToken?.logoURI) {
-              logoURIMap[pair.baseToken.symbol] = pair.baseToken.logoURI;
-            }
-            if (pair.quoteToken?.symbol && pair.quoteToken?.logoURI) {
-              logoURIMap[pair.quoteToken.symbol] = pair.quoteToken.logoURI;
+            for (const token of [pair.baseToken, pair.quoteToken]) {
+              if (token?.address && token.logoURI) {
+                logoByAddress[token.address.toLowerCase()] = token.logoURI;
+              }
             }
           }
         }
@@ -153,19 +104,21 @@ export default function PoolsPage() {
             };
           }) => {
             const [base, quote] = pool.attributes.name.split('/');
+            const baseAddress = pool.relationships.base_token.data.id.split('_')[1];
+            const quoteAddress = pool.relationships.quote_token.data.id.split('_')[1];
             return {
               id: pool.attributes.address,
               address: pool.attributes.address,
               name: pool.attributes.name,
               baseToken: {
                 symbol: base,
-                address: pool.relationships.base_token.data.id.split('_')[1],
-                logoURI: logoURIMap[base] || undefined,
+                address: baseAddress,
+                logoURI: logoByAddress[baseAddress.toLowerCase()],
               },
               quoteToken: {
                 symbol: quote,
-                address: pool.relationships.quote_token.data.id.split('_')[1],
-                logoURI: logoURIMap[quote] || undefined,
+                address: quoteAddress,
+                logoURI: logoByAddress[quoteAddress.toLowerCase()],
               },
               reserve0: '0',
               reserve1: '0',
@@ -342,14 +295,14 @@ export default function PoolsPage() {
                             symbol={pool.baseToken.symbol}
                             logoURI={pool.baseToken.logoURI}
                             size={36}
-                            getIcon={getTokenIcon}
+                            className="bg-gray-900 border-2 border-gray-700"
                             getColor={getTokenColor}
                           />
                           <TokenIcon
                             symbol={pool.quoteToken.symbol}
                             logoURI={pool.quoteToken.logoURI}
                             size={36}
-                            getIcon={getTokenIcon}
+                            className="bg-gray-900 border-2 border-gray-700"
                             getColor={getTokenColor}
                           />
                         </div>

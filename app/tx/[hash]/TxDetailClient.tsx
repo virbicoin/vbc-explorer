@@ -123,7 +123,7 @@ export default function TxPage({ params }: { params: Promise<{ hash: string }> }
   const [currencySymbol, setCurrencySymbol] = useState<string>('');
 
   // Get token icon/color functions from config
-  const { getTokenIcon, getTokenColor } = useTokenConfig();
+  const { getTokenColor } = useTokenConfig();
 
   useEffect(() => {
     // Fetch config
@@ -707,8 +707,8 @@ export default function TxPage({ params }: { params: Promise<{ hash: string }> }
                         {/* Token info */}
                         <div className="flex items-center gap-2">
                           {(() => {
-                            // Priority: API logoUrl > config icon
-                            const iconUrl = transfer.logoUrl || getTokenIcon(transfer.symbol);
+                            // the API gives the icon: one configured for the contract or the token's own
+                            const iconUrl = transfer.logoUrl;
                             return (
                               <div
                                 className={`w-8 h-8 rounded-full bg-gradient-to-br ${getTokenColor(transfer.symbol)} flex items-center justify-center shadow-md overflow-hidden`}

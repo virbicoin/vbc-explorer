@@ -1,13 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { loadConfig, getCompilerConfig, getFeatures } from '../../../../lib/config';
+import {
+  loadConfig,
+  getCompilerConfig,
+  getFeatures,
+  configuredTokenIcon,
+} from '../../../../lib/config';
 import { buildAddressTags, type AddressTagSources } from '../../../../lib/address-tags';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
-
-// Type for tokenIcons config
-interface TokenIconEntry {
-  icon?: string;
-  color?: string;
-}
 
 // Type for bridge config (native chain <-> remote chain via lock/mint)
 interface BridgeRemote {
@@ -53,11 +52,11 @@ export async function GET(request: NextRequest) {
   try {
     const config = loadConfig();
 
-    // Get tokenIcons from config (centralized icon/color definitions)
-    const tokenIcons = (config as { tokenIcons?: Record<string, TokenIconEntry> }).tokenIcons || {};
-
-    // Helper to get icon/color from tokenIcons by symbol
-    const getIconConfig = (symbol: string): TokenIconEntry => tokenIcons[symbol] || {};
+    // Icons go by contract address (configuredTokenIcon()); the colour behind a letter icon goes
+    // by symbol
+    const tokenIcons = config.tokenIcons ?? {};
+    const colorOf = (symbol: string | undefined): string =>
+      (symbol && tokenIcons[symbol]?.color) || 'from-gray-500 to-gray-600';
 
     // Get native token symbol
     const nativeSymbol = config.currency?.symbol || 'ETH';
@@ -73,8 +72,8 @@ export async function GET(request: NextRequest) {
         unit: config.currency?.unit || 'wei',
         decimals: config.currency?.decimals || 18,
         gasUnit: config.currency?.gasUnit || 'Gwei',
-        icon: getIconConfig(nativeSymbol).icon || null,
-        color: getIconConfig(nativeSymbol).color || 'from-gray-500 to-gray-600',
+        icon: configuredTokenIcon(null, config),
+        color: colorOf(nativeSymbol),
       },
       explorer: {
         name: config.explorer?.name || 'Blockchain Explorer',
@@ -99,8 +98,6 @@ export async function GET(request: NextRequest) {
       features: getFeatures(),
       // Contract verification defaults (null = the compiler's EVM version)
       verification: { defaultEvmVersion: getCompilerConfig().defaultEvmVersion },
-      // Centralized token icons configuration
-      tokenIcons,
       // Public name tags for known addresses (Etherscan-style), derived from
       // infrastructure config plus the manual `addressTags` section
       addressTags: buildAddressTags(config as unknown as AddressTagSources),
@@ -114,30 +111,28 @@ export async function GET(request: NextRequest) {
             wrappedNative: config.dex.wrappedNative
               ? {
                   ...config.dex.wrappedNative,
-                  icon: getIconConfig(wrappedSymbol).icon || null,
-                  color: getIconConfig(wrappedSymbol).color || 'from-gray-500 to-gray-600',
+                  icon: configuredTokenIcon(config.dex.wrappedNative.address, config),
+                  color: colorOf(wrappedSymbol),
                 }
               : null,
             rewardToken: config.dex.rewardToken
               ? {
                   ...config.dex.rewardToken,
-                  icon: rewardSymbol ? getIconConfig(rewardSymbol).icon || null : null,
-                  color: rewardSymbol
-                    ? getIconConfig(rewardSymbol).color || 'from-gray-500 to-gray-600'
-                    : 'from-gray-500 to-gray-600',
+                  icon: config.dex.rewardToken.address
+                    ? configuredTokenIcon(config.dex.rewardToken.address, config)
+                    : null,
+                  color: colorOf(rewardSymbol),
                 }
               : null,
-            // Additional token definitions with icons from tokenIcons
+            // The DEX's other tokens, each with its icon
             tokens: Object.fromEntries(
               Object.entries(config.dex.tokens || {}).map(([key, token]) => {
-                const t = token as unknown as { symbol?: string; [key: string]: unknown };
-                const sym = t.symbol || '';
                 return [
                   key,
                   {
-                    ...t,
-                    icon: getIconConfig(sym).icon || null,
-                    color: getIconConfig(sym).color || 'from-gray-500 to-gray-600',
+                    ...token,
+                    icon: configuredTokenIcon(token.address, config),
+                    color: colorOf(token.symbol),
                   },
                 ];
               })

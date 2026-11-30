@@ -1,9 +1,8 @@
 // API endpoint to get DEX trading pairs with current prices
 import { NextResponse } from 'next/server';
-import { loadConfig } from '@/lib/config';
+import { loadConfig, tokenLogoUrl } from '@/lib/config';
 import { fetchDexConfig, setMinimalConfig, getNativeToken } from '@/lib/dex/contract-service';
-import dbConnect from '@/lib/db';
-import { tryGetDb } from '@/lib/db/get-db';
+import { getTokenLogos } from '@/lib/dex/cache-service';
 import { callContract } from '@/lib/web3/provider';
 
 export const dynamic = 'force-dynamic';
@@ -209,8 +208,11 @@ export async function GET() {
     const factoryAddress = dexConfig.factory;
     const wrappedNativeAddress = dexConfig.wrappedNative.toLowerCase();
 
-    // Get native token info
-    const nativeToken = getNativeToken(appConfig.currency);
+    // The chain's coin with the icon config.json gives it
+    const nativeToken = getNativeToken({
+      ...appConfig.currency,
+      icon: tokenLogoUrl(null) ?? undefined,
+    });
 
     const pairsLength = await callContract(FACTORY_ABI, factoryAddress, 'allPairsLength', []);
     const numPairs = Number(pairsLength);
@@ -327,114 +329,14 @@ export async function GET() {
       }
     }
 
-    // Get tokenIcons from config.json for centralized icon lookup (always available)
-    const tokenIcons =
-      (appConfig as { tokenIcons?: Record<string, { icon?: string; color?: string }> })
-        .tokenIcons || {};
-    const getIconBySymbol = (symbol: string): string | undefined => {
-      const cfg = tokenIcons[symbol];
-      return cfg?.icon || undefined;
-    };
-
-    // First pass: Set icons from config (always available, no DB required)
+    // Each token's logo, by contract address
+    const logos = await getTokenLogos(
+      pairs.flatMap((pair) => [pair.baseToken.address, pair.quoteToken.address])
+    );
     for (const pair of pairs) {
-      const baseConfigIcon = getIconBySymbol(pair.baseToken.symbol);
-      const quoteConfigIcon = getIconBySymbol(pair.quoteToken.symbol);
-      if (baseConfigIcon) {
-        pair.baseToken.logoURI = baseConfigIcon;
+      for (const token of [pair.baseToken, pair.quoteToken]) {
+        token.logoURI = logos.get(token.address.toLowerCase());
       }
-      if (quoteConfigIcon) {
-        pair.quoteToken.logoURI = quoteConfigIcon;
-      }
-    }
-
-    // Second pass: Fetch logoUrl directly from token contracts (works for all launchpad tokens)
-    // Collect token addresses that don't have icons yet
-    const tokensNeedingIcons: { address: string; isBase: boolean; pairIndex: number }[] = [];
-    pairs.forEach((pair, index) => {
-      if (!pair.baseToken.logoURI) {
-        tokensNeedingIcons.push({
-          address: pair.baseToken.address,
-          isBase: true,
-          pairIndex: index,
-        });
-      }
-      if (!pair.quoteToken.logoURI) {
-        tokensNeedingIcons.push({
-          address: pair.quoteToken.address,
-          isBase: false,
-          pairIndex: index,
-        });
-      }
-    });
-
-    // Check each token's contract for logoUrl
-    for (const tokenInfo of tokensNeedingIcons) {
-      try {
-        const logoUrl = (await callContract(ERC20_ABI, tokenInfo.address, 'logoUrl', [])) as string;
-        if (logoUrl && logoUrl !== '') {
-          if (tokenInfo.isBase) {
-            pairs[tokenInfo.pairIndex].baseToken.logoURI = logoUrl;
-          } else {
-            pairs[tokenInfo.pairIndex].quoteToken.logoURI = logoUrl;
-          }
-        }
-      } catch {
-        // Token doesn't have logoUrl function, ignore
-      }
-    }
-
-    // Third pass: Fetch logo URIs from database for remaining tokens
-    try {
-      await dbConnect();
-      const db = tryGetDb();
-
-      if (db) {
-        // Collect token addresses that still don't have icons
-        const tokenAddresses = new Set<string>();
-        for (const pair of pairs) {
-          if (!pair.baseToken.logoURI) {
-            tokenAddresses.add(pair.baseToken.address.toLowerCase());
-          }
-          if (!pair.quoteToken.logoURI) {
-            tokenAddresses.add(pair.quoteToken.address.toLowerCase());
-          }
-        }
-
-        if (tokenAddresses.size > 0) {
-          // Fetch contracts with image_url from database
-          const contracts = await db
-            .collection('contracts')
-            .find({
-              address: { $in: Array.from(tokenAddresses) },
-              image_url: { $exists: true, $ne: null },
-            })
-            .toArray();
-
-          // Build logo cache from database
-          const logoMap = new Map<string, string>();
-          for (const contract of contracts) {
-            if (contract.image_url) {
-              logoMap.set(contract.address.toLowerCase(), contract.image_url);
-            }
-          }
-
-          // Update token info with database logo URIs
-          for (const pair of pairs) {
-            if (!pair.baseToken.logoURI) {
-              const baseDbIcon = logoMap.get(pair.baseToken.address.toLowerCase());
-              if (baseDbIcon) pair.baseToken.logoURI = baseDbIcon;
-            }
-            if (!pair.quoteToken.logoURI) {
-              const quoteDbIcon = logoMap.get(pair.quoteToken.address.toLowerCase());
-              if (quoteDbIcon) pair.quoteToken.logoURI = quoteDbIcon;
-            }
-          }
-        }
-      }
-    } catch (dbError) {
-      console.error('Error fetching logo URIs from database:', dbError);
-      // Continue with icons already set
     }
 
     return NextResponse.json({

@@ -1,4 +1,5 @@
-// Hook to fetch token configuration (icons, colors, symbols) from config.json
+// Hook to fetch token configuration (colors, symbols, decimals) from config.json. Icons are not
+// looked up here: the APIs give each token its logo by contract address (components/TokenIcon.tsx).
 'use client';
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
@@ -23,7 +24,6 @@ interface UseTokenConfigResult {
   config: TokenConfigData | null;
   isLoading: boolean;
   error: string | null;
-  getTokenIcon: (symbol: string) => string | null;
   getTokenColor: (symbol: string) => string;
   displaySymbol: (symbol: string) => string;
   getTokenDecimals: (symbol: string) => number;
@@ -120,36 +120,6 @@ export function useTokenConfig(): UseTokenConfigResult {
     fetchConfig();
   }, [fetchConfig]);
 
-  // Get token icon path for a symbol
-  const getTokenIcon = useCallback(
-    (symbol: string): string | null => {
-      if (!config) {
-        // Config not loaded yet
-        return null;
-      }
-
-      // Check if it's native token
-      if (symbol === config.native.symbol) {
-        return config.native.icon;
-      }
-      // Check if it's wrapped token (also use native icon)
-      if (symbol === config.wrapped.symbol) {
-        return config.wrapped.icon;
-      }
-      // Check if it's reward token
-      if (config.reward && symbol === config.reward.symbol) {
-        return config.reward.icon;
-      }
-      // Check additional tokens
-      if (config.additionalTokens[symbol]) {
-        return config.additionalTokens[symbol].icon;
-      }
-      // Not found in config
-      return null;
-    },
-    [config]
-  );
-
   // Get token color for a symbol
   const getTokenColor = useCallback(
     (symbol: string): string => {
@@ -221,7 +191,6 @@ export function useTokenConfig(): UseTokenConfigResult {
     config,
     isLoading,
     error,
-    getTokenIcon,
     getTokenColor,
     displaySymbol,
     getTokenDecimals,

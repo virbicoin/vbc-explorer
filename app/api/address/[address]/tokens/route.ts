@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { connectDB, Token, TokenHolder } from '../../../../../models/index';
-import { callContract } from '@/lib/web3/provider';
+import { tokenLogoUrl } from '@/lib/config';
+import { displayTokenType } from '@/lib/contract/erc';
 import {
   sanitizeAddress,
   checkRateLimit,
@@ -8,32 +9,6 @@ import {
   getSecurityHeaders,
 } from '../../../../../lib/security';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
-
-// Launchpad V2 Token ABI for logoUrl
-const LAUNCHPAD_V2_ABI = [
-  {
-    inputs: [],
-    name: 'logoUrl',
-    outputs: [{ name: '', type: 'string' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-] as const;
-
-// Function to fetch logoUrl from Launchpad V2 token contract
-async function fetchLaunchpadLogoUrl(tokenAddress: string): Promise<string | null> {
-  try {
-    const contract = {
-      abi: LAUNCHPAD_V2_ABI as readonly unknown[],
-      address: tokenAddress as string,
-    };
-    const logoUrl = await callContract(contract.abi, contract.address, 'logoUrl', []);
-    return logoUrl && logoUrl !== '' ? (logoUrl as string) : null;
-  } catch {
-    // Token doesn't have logoUrl method (not a Launchpad V2 token)
-    return null;
-  }
-}
 
 export async function GET(
   request: NextRequest,
@@ -86,45 +61,25 @@ export async function GET(
       (h) => !hiddenTokens.has(h.tokenAddress.toLowerCase())
     );
 
-    // Build response with token details (fetch logoUrl from onchain if not in DB)
-    const tokenHoldings = await Promise.all(
-      nonZeroHoldings.map(async (holding) => {
-        const tokenInfo = tokenMap.get(holding.tokenAddress.toLowerCase());
-        // Get logo URL from token metadata or direct field
-        let logoUrl = tokenInfo?.logoUrl || tokenInfo?.metadata?.logoUrl || null;
-
-        // If no logoUrl in DB, try to fetch from onchain (Launchpad V2 token)
-        if (!logoUrl) {
-          try {
-            const onchainLogoUrl = await fetchLaunchpadLogoUrl(holding.tokenAddress);
-            if (onchainLogoUrl) {
-              logoUrl = onchainLogoUrl;
-            }
-          } catch {
-            // Ignore errors
-          }
-        }
-
-        return {
-          address: holding.tokenAddress,
-          name: tokenInfo?.name || 'Unknown Token',
-          symbol: tokenInfo?.symbol || '???',
-          // Use nullish coalescing to handle decimals=0 correctly
-          decimals: tokenInfo?.decimals ?? 18,
-          balance: holding.balance,
-          // Normalize token type display
-          type:
-            tokenInfo?.type === 'ERC20'
-              ? 'VRC-20'
-              : tokenInfo?.type === 'ERC721'
-                ? 'VRC-721'
-                : tokenInfo?.type || 'VRC-20',
-          percentage: holding.percentage,
-          rank: holding.rank,
-          logoUrl: logoUrl,
-        };
-      })
-    );
+    const tokenHoldings = nonZeroHoldings.map((holding) => {
+      const tokenInfo = tokenMap.get(holding.tokenAddress.toLowerCase());
+      return {
+        address: holding.tokenAddress,
+        name: tokenInfo?.name || 'Unknown Token',
+        symbol: tokenInfo?.symbol || '???',
+        // Use nullish coalescing to handle decimals=0 correctly
+        decimals: tokenInfo?.decimals ?? 18,
+        balance: holding.balance,
+        type: displayTokenType(tokenInfo?.type) || 'VRC-20',
+        percentage: holding.percentage,
+        rank: holding.rank,
+        // the operator's icon for this contract, else the token's stored own logo
+        logoUrl: tokenLogoUrl(
+          holding.tokenAddress,
+          tokenInfo?.logoUrl || tokenInfo?.metadata?.logoUrl
+        ),
+      };
+    });
 
     // Sort by balance (converted to number for comparison)
     tokenHoldings.sort((a, b) => {

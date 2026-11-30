@@ -127,6 +127,7 @@ export function getNativeToken(): Token {
     name: currency.name,
     symbol: currency.symbol,
     decimals: decimals,
+    logoURI: currency.icon || undefined,
   };
 }
 
@@ -145,6 +146,7 @@ export function getWrappedNativeToken(): Token {
       name: wrappedNative.name,
       symbol: wrappedNative.symbol,
       decimals: decimals,
+      logoURI: wrappedNative.icon || undefined,
     };
   }
   // Fallback for WETH-compatible

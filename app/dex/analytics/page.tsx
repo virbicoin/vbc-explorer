@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import Image from 'next/image';
+import TokenIcon from '@/components/TokenIcon';
 import {
   ChartBarIcon,
   ArrowTrendingUpIcon,
@@ -13,8 +13,6 @@ import {
   DocumentTextIcon,
   InformationCircleIcon,
 } from '@heroicons/react/24/outline';
-import { useTokenConfig } from '@/hooks/useTokenConfig';
-import { isValidImageUrl } from '@/lib/security/validation';
 
 interface Pool {
   address: string;
@@ -22,7 +20,8 @@ interface Pool {
   tvl: number;
   volume24h: number;
   fees24h: number;
-  tokenLogos?: Record<string, string>; // symbol -> logoURI map
+  /** The logos of the pool's two tokens, in the order of its name. */
+  logos: Array<string | undefined>;
 }
 
 interface DexStats {
@@ -32,62 +31,15 @@ interface DexStats {
   totalFees24h: number;
   totalPools: number;
   topPools: Pool[];
-  tokenLogos: Record<string, string>; // Global token logos map
   nativePrice: number;
   nativeSymbol: string;
   priceSource: string;
   tvlSource: string;
 }
 
-// Token icon component
-function TokenIcon({
-  symbol,
-  logoURI,
-  size = 32,
-  className = '',
-  getIcon,
-}: {
-  symbol: string;
-  logoURI?: string;
-  size?: number;
-  className?: string;
-  getIcon: (symbol: string) => string | null;
-}) {
-  // First priority: logoURI from API (for Launchpad tokens) - validate for security
-  // Second priority: icon from config (for native/fixed tokens)
-  const validatedLogoURI = logoURI && isValidImageUrl(logoURI) ? logoURI : null;
-  const iconPath = validatedLogoURI || getIcon(symbol);
-
-  if (iconPath) {
-    return (
-      <Image
-        src={iconPath}
-        alt={symbol}
-        width={size}
-        height={size}
-        className={`rounded-full ${className}`}
-        unoptimized={iconPath.startsWith('http')}
-      />
-    );
-  }
-
-  // Fallback gradient icon
-  return (
-    <div
-      className={`flex items-center justify-center rounded-full bg-gradient-to-br from-gray-600 to-gray-800 text-white text-xs font-bold ${className}`}
-      style={{ width: size, height: size }}
-    >
-      {symbol.slice(0, 2)}
-    </div>
-  );
-}
-
 export default function AnalyticsPage() {
   const [stats, setStats] = useState<DexStats | null>(null);
   const [loading, setLoading] = useState(true);
-
-  // Get token icon function from config
-  const { getTokenIcon } = useTokenConfig();
 
   useEffect(() => {
     async function fetchStats() {
@@ -103,18 +55,20 @@ export default function AnalyticsPage() {
         const pairsData = await pairsRes.json();
         const externalPrice = await externalPriceRes.json();
 
-        // Build a map of symbol -> logoURI from pairs API
-        const tokenLogos: Record<string, string> = {};
+        // The logo of each token of the pairs, by its contract address (two tokens can share a
+        // symbol, and the wrapped coin is shown under the coin's symbol)
+        const logoByAddress: Record<string, string> = {};
         if (pairsData.success && pairsData.data?.pairs) {
           for (const pair of pairsData.data.pairs) {
-            if (pair.baseToken?.symbol && pair.baseToken?.logoURI) {
-              tokenLogos[pair.baseToken.symbol] = pair.baseToken.logoURI;
-            }
-            if (pair.quoteToken?.symbol && pair.quoteToken?.logoURI) {
-              tokenLogos[pair.quoteToken.symbol] = pair.quoteToken.logoURI;
+            for (const token of [pair.baseToken, pair.quoteToken]) {
+              if (token?.address && token.logoURI) {
+                logoByAddress[token.address.toLowerCase()] = token.logoURI;
+              }
             }
           }
         }
+        const logoOf = (tokenId: string | undefined) =>
+          logoByAddress[(tokenId ?? '').split('_')[1]?.toLowerCase() ?? ''];
 
         let totalTVL = 0;
         let totalVolume24h = 0;
@@ -126,6 +80,10 @@ export default function AnalyticsPage() {
               address: string;
               reserve_in_usd: string;
               volume_usd?: { h24?: string };
+            };
+            relationships?: {
+              base_token?: { data?: { id?: string } };
+              quote_token?: { data?: { id?: string } };
             };
           }) => {
             const tvl = parseFloat(pool.attributes.reserve_in_usd);
@@ -140,6 +98,10 @@ export default function AnalyticsPage() {
               tvl,
               volume24h,
               fees24h,
+              logos: [
+                logoOf(pool.relationships?.base_token?.data?.id),
+                logoOf(pool.relationships?.quote_token?.data?.id),
+              ],
             };
           }
         );
@@ -175,7 +137,6 @@ export default function AnalyticsPage() {
           totalFees24h,
           totalPools: pools.length,
           topPools: pools.slice(0, 10),
-          tokenLogos,
           nativePrice,
           nativeSymbol,
           priceSource,
@@ -363,18 +324,8 @@ export default function AnalyticsPage() {
                           className="flex items-center gap-3 group"
                         >
                           <div className="flex -space-x-2">
-                            <TokenIcon
-                              symbol={token0 || ''}
-                              logoURI={stats.tokenLogos[token0 || '']}
-                              size={32}
-                              getIcon={getTokenIcon}
-                            />
-                            <TokenIcon
-                              symbol={token1 || ''}
-                              logoURI={stats.tokenLogos[token1 || '']}
-                              size={32}
-                              getIcon={getTokenIcon}
-                            />
+                            <TokenIcon symbol={token0 || ''} logoURI={pool.logos[0]} size={32} />
+                            <TokenIcon symbol={token1 || ''} logoURI={pool.logos[1]} size={32} />
                           </div>
                           <span className="font-semibold text-white group-hover:text-green-400 transition-colors">
                             {pool.name}
