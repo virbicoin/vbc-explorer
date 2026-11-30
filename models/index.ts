@@ -27,7 +27,8 @@ import { MongoUriConfigError, resolveMongoUri } from '../lib/db/uri';
  *   and never from the Next.js app. Existing indexes are never dropped.
  */
 
-// Interfaces for TypeScript
+// Interfaces for TypeScript: the one description of what each collection stores. The sync's
+// document types (lib/sync) are these, so a field is added here and nowhere else.
 /** A stored document as `.lean()` and the driver return it: the model's fields without the Mongoose document. */
 export type Plain<T> = Omit<T, keyof Document>;
 
@@ -41,7 +42,7 @@ export interface IBlock extends Document {
   transactionsRoot: string;
   stateRoot: string;
   receiptRoot: string;
-  miner: string;
+  miner: string | null;
   difficulty: string;
   totalDifficulty: string;
   size: number;
@@ -49,7 +50,6 @@ export interface IBlock extends Document {
   gasLimit: number;
   gasUsed: number;
   timestamp: number;
-  blockTime: number;
   uncles: string[];
   /** Wei created for the block's uncles (uncle + nephew rewards); only on blocks with uncles. */
   uncleReward?: string;
@@ -63,10 +63,13 @@ export interface ITransaction extends Document {
   blockHash: string;
   blockNumber: number;
   transactionIndex: number;
-  status: number;
-  from: string;
-  to: string;
-  creates: string;
+  /** 1 or 0 from the receipt; null when the receipt has none (before Byzantium) or was not read. */
+  status: number | null;
+  from: string | null;
+  /** Null for a contract creation. */
+  to: string | null;
+  /** The contract a creation transaction made; null otherwise. */
+  creates: string | null;
   value: string;
   gas: number;
   gasUsed: number;
@@ -85,7 +88,7 @@ export interface IAccount extends Document {
 export interface IContract extends Document {
   address: string;
   blockNumber: number;
-  ERC: number; // 0:normal contract, 2:ERC20, 3:ERC223
+  ERC: number; // 0: contract, 2: ERC-20, 721: ERC-721, 1155: ERC-1155 (lib/contract/erc.ts ERC_CODES)
   creationTransaction: string;
   contractName: string;
   tokenName: string;
@@ -317,7 +320,6 @@ const BlockSchema = new Schema(
     gasLimit: Number,
     gasUsed: Number,
     timestamp: Number,
-    blockTime: Number,
     uncles: [String],
     uncleReward: String,
     baseFeePerGas: String,

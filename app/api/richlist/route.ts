@@ -1,7 +1,7 @@
 // Richlist API
 import { NextRequest, NextResponse } from 'next/server';
 import { countAll } from '@/lib/db/count';
-import { Account, Contract } from '@/lib/models';
+import { Account, Contract } from '@/models/index';
 import { connectToDatabase } from '@/lib/db';
 import { loadConfig } from '@/lib/config';
 import { calculateTotalSupply } from '@/lib/supply';

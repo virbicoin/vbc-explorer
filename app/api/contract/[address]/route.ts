@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { Contract } from '@/lib/models';
+import { Contract } from '@/models/index';
 import { connectToDatabase } from '@/lib/db';
 
 export async function GET(

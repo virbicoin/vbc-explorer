@@ -6,7 +6,6 @@
 import { describe, expect, it } from 'vitest';
 import mongoose from 'mongoose';
 import * as models from '@/models/index';
-import * as legacy from '@/lib/models';
 
 /** Collection names that exist in the production explorerDB. */
 const PRODUCTION_COLLECTIONS = [
@@ -58,13 +57,6 @@ describe('model collection names', () => {
     const names = models.ALL_MODELS.map((model) => model.modelName);
     expect(new Set(names).size).toBe(names.length);
     expect(names.sort()).toEqual(Object.keys(mongoose.models).sort());
-  });
-
-  it('lib/models re-exports the same model objects', () => {
-    expect(legacy.Contract).toBe(models.Contract);
-    expect(legacy.Transaction).toBe(models.Transaction);
-    expect(legacy.Account).toBe(models.Account);
-    expect(legacy.Market).toBe(models.Market);
   });
 
   it('TokenTransfer uses the real document shape (tokenAddress / transactionHash)', () => {

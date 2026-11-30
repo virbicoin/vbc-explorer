@@ -108,14 +108,13 @@ hooks/                  # カスタム React フック
   
 lib/                    # ユーティリティライブラリ
   cache/                # インメモリキャッシュ
-  db/                   # データベース抽象化レイヤー（get-db.ts, indexes.ts, uri.ts: MONGODB_URI 解決・既定なし, count.ts: estimatedDocumentCount）
+  db/                   # DB の補助（get-db.ts: 接続済みの Db ハンドル, indexes.ts, uri.ts: MONGODB_URI 解決・既定なし, count.ts: estimatedDocumentCount）
   dex/                  # DEX 固有ユーティリティ & キャッシュサービス
   security/             # 入力検証（validation.ts, url.ts, pagination.ts）・レート制限（rate-limits.ts）・SSRF 安全 fetch（safe-fetch.ts）・表示名判定（display-name.ts）
   sync/                 # リオーグ対応の同期共通モジュール（normalize / reorg / chain-check / chain-node）
   launchpad/            # Launchpad ファクトリー照会（factory.ts: eth_call でチェーン認証）と tokens への同期（sync.ts）
   contract/             # solc 補助（solc-utils.ts）・検証済みコンパイラキャッシュ（compiler-cache.ts）・worker_threads コンパイル（compile-worker.ts, solc-worker.cjs）
-  services/             # ビジネスロジックサービス
-  types/                # TypeScript 型定義
+  services/             # NFT の所有者計算（nft.service.ts）とメタデータ取得（nft-metadata.service.ts）
   utils/                # ユーティリティ関数
   web3/                 # ノードのクライアント（viem）: getClient() / callContract()
   bigint-utils.ts       # BigInt ユーティリティ
@@ -124,7 +123,6 @@ lib/                    # ユーティリティライブラリ
   db.ts                 # データベース接続
   env.ts                # .env / .env.local の読み込み（tools の最初の import。資格情報はログに出さない）
   etherUnits.ts         # 単位変換
-  models.ts             # モデルインターフェース
   price-service.ts      # 価格データサービス
   reward-schedule.ts    # ブロック報酬スケジュールの計算（純粋モジュール、クライアント/サーバー共用。値は config.json の rewards、サーバーは getRewardSchedule()）
   stats.ts              # 統計ユーティリティ
@@ -691,7 +689,7 @@ Next.js を 16.4.6 に更新（16.4.4 以下に中程度の勧告 7 件）。`np
 - **solc をリクエストスレッドで実行しない。`solc.loadRemoteVersion` を使わない。sha256 を照合していないファイルを実行しない。nightly を許可しない**。コンパイルは `compileStandardJson()`（`lib/contract/compile-worker.ts`）のみ: worker_threads（`lib/contract/solc-worker.cjs`、`solc/wrapper` の `setupMethods`）、`resourceLimits.maxOldGenerationSizeMb` 1024、タイムアウト 60 秒で `worker.terminate()`、入力 500 KB・出力 20 MB、同時 1・待ち 5（超過は `CompileQueueFullError` → 503 + `Retry-After`）。コンパイラは `getCompiler()`（`lib/contract/compiler-cache.ts`）が `https://binaries.soliditylang.org/bin/list.json`（15 秒・2 MB）の `releases` にある版だけを取得し、`list.json` の sha256 と一致したときだけ `<cacheDir>/<version>.js` ＋ `<version>.sha256` に保存（読み出し時も再検証、同時ダウンロード 1、同一版は Promise 共有）。`grep -rn "solc\." app lib` はこの 2 ファイル以外で 0 件
 - **ワーカー分離を「同時実行 1 のセマフォ」で代替しない**。`verify` バケットの `exclusive` は外した（`runExclusive` 自体は残る）
 - **`limit` / `page` を読むルートは必ず `validatePagination(page, limit, maxLimit, { defaultLimit })`** を通し、`rejectDeepPagination()`（`page × limit` > 100,000 → 400）を続ける。DataTables の `start` / `length`（`/api/richlist` POST）も同じ
-- DB 接続は `models/index.ts` の `connectDB()` だけが `mongoose.connect` を呼ぶ。`lib/db/connection.ts` はそのラッパー（プール設定は `config.database.options` の 1 箇所）
+- DB 接続は `models/index.ts` の `connectDB()` だけが `mongoose.connect` を呼ぶ。`lib/db.ts` の `dbConnect()` はそれを呼び、つながっていなければ例外にする（プール設定は `config.database.options` の 1 箇所）
 - 攻撃元 IP の遮断、ovbc / MongoDB の再起動、`--jsonrpc-apis` の縮小はコードでやらない（運用で判断）
 
 ### 実装の要点
@@ -743,7 +741,7 @@ Next.js を 16.4.6 に更新（16.4.4 以下に中程度の勧告 7 件）。`np
 本番 explorerDB にインデックスが 1 本もなく（`_id` のみ）、Block.number 検索が 325 万件の全件走査になっていた問題の恒久対策。スキーマにはインデックス定義があったが、それを DB に反映する経路が存在しなかった（`autoIndex: false` かつ `createIndexes()` 呼び出しなし、旧 optimize-indexes は存在しない `blocks` コレクションを対象にしていた）。
 
 ### 設計ルール（必ず守る）
-- **モデルは `models/index.ts` のみ**。API ルートやツールに inline の `mongoose.models.X || mongoose.model('X', schema)` を書かない（`grep -rn "mongoose.model("` が models/index.ts 以外で 0 件であること）。`lib/models.ts` は re-export のみ
+- **モデルは `models/index.ts` のみ**。API ルートやツールに inline の `mongoose.models.X || mongoose.model('X', schema)` を書かない（`grep -rn "mongoose.model("` が models/index.ts 以外で 0 件であること）。モデルは `@/models/index` から import する（別名の `lib/models.ts` は 2026-11 に削除）
 - **コレクション名は `{ collection }` で明示**し、本番実在名（Block, Transaction, Account, Contract, Market, DexSwap, VerificationJob, tokens, tokentransfers, tokenholders, scan_progress）に合わせる。`tests/db/model-collections.test.ts` の allowlist を更新しない限り新しい名前は使えない
 - **インデックスはスキーマで定義**し、実クエリ（`find` / `findOne` / `aggregate` / `sort` のキー）に根拠があるものだけ持つ。根拠は `models/index.ts` のコメントと README「Database Indexes」に記載
 - **`autoIndex` は false のまま**。作成は `ensureIndexes()`（models/index.ts）が行い、呼び出すのは DB に書くツールだけ（sync、tokens、internal-txs、logs、richlist、price、repair-chain、backfill-uncle-rewards、flag-spam-tokens、rescan-contracts、add-token）。Next.js（app/）からは呼ばない
@@ -1085,30 +1083,16 @@ DefiLlama はこのエクスプローラーを VirBiCoin の Blockscout とし�
 - スタイリングには Tailwind CSS を使用
 - 言語: 表向きの文字列はすべて英語で書く（UI 表示、README / AGENTS.md / docs、コードコメント、ツールのログ、コミットメッセージ、PR のタイトルと本文）。日本語を使うのは CLAUDE.md（このファイル）だけ
 
-## アーキテクチャ改善提案
+## コードの構成・テスト・ログ
 
-### 現在の課題
+### コードの置き場所と型（2026-11 時点）
 
-1. **コードの重複**
-   - ~~トークン所有者の計算ロジックが API とツールの両方に存在~~ → ✅ `lib/services/nft.service.ts` に集約済み
-   - ~~Solidity コンパイラ補助関数が複数の検証ルートで重複~~ → ✅ `lib/contract/solc-utils.ts` に集約済み
-   - ~~`models/index.ts` と `lib/models.ts` にインターフェースの重複~~ → ✅ `lib/models.ts` は re-export に統一し、app/api・tools の inline 定義も撤去（2026-10）
-
-2. **大きなファイル**
-   - ~~`app/api/route.ts`（約 2040 行）~~ → ✅ 465 行へ分割（`lib/api/blockscout/` に account/handlers/proxy/verification/shared を分離）
-   - ~~`app/api/tokens/[address]/route.ts`（約 1500 行）~~ → ✅ 約 420 行（2026-11。分割ではなく、使われない処理と偽の値を消した）
-   - ~~`tools/tokens.ts`（約 1550 行）~~ → ✅ 約 750 行（2026-11。VRC-20 用と VRC-721 用に二重だった処理を 1 つにした）
-
-3. **DB アクセスの分散**
-   - ~~API ルート全体で `mongoose.connection.db` を直接使用~~ → ✅ `lib/db/get-db.ts`（`getDb`/`requireDb`/`tryGetDb`）に集約済み
-   - ~~複数の接続関数が並存~~ → ✅ `lib/db.ts` の `dbConnect` を `models/index.ts` の `connectDB` へ委譲し一本化
-
-4. **テスト不足**
-   - ~~自動テストが存在しない~~ → ✅ Vitest を導入（純粋ロジック中心＋mongodb-memory-server による DB/CLI テスト）
-   - CI（`.github/workflows/lint.yml`）で `npm run check` の後に `npm run test` を実行
-
-5. **型の不整合**
-   - DB スキーマと API レスポンス型が別々に定義されている（残）
+- **保存データの型は `models/index.ts` の interface（`IBlock`、`ITransaction`、`IToken` …）だけ。** `.lean()` やドライバーで読んだ文書は `Plain<IToken>` のように書く（Mongoose の `Document` を除いた形）。同期が書き込む文書の型（`lib/sync` の `BlockDoc`・`TransactionDoc`・`LogDoc`・`InternalTransactionDoc`）はこの interface の別名なので、項目を足すのは models/index.ts の 1 箇所。API ルートに DB 文書用の interface を書かない
+- 2026-11-30 に、どこからも使われていなかった二重の定義を消した: `lib/types/index.ts`（Block や Token などの別の型一式）、`lib/db/base-repository.ts` と `lib/db/connection.ts`（使われないままのリポジトリ層と接続マネージャー）、`lib/db/index.ts`（`@/lib/db` は `lib/db.ts` に解決されるので届かなかったバレル）、`lib/models.ts`（別名）。**リポジトリ層やサービス層を先に作らない。** 共有する処理が 2 箇所に現れてから、既存のファイルへ寄せる
+- DB への接続: `connectDB()`（models/index.ts。失敗をログに出すだけで例外にしない）、`dbConnect()`（lib/db.ts。つながっていなければ例外）、接続済みのハンドルは `requireDb()` / `tryGetDb()`（lib/db/get-db.ts）
+- 画面が読む応答の型は、まだページごとに書いてある（`TokenDetailClient.tsx` の `TokenData` など）。API の応答を変えたら、それを読むページの型も直す
+- 行数の多いファイルは、分ける前に、使われていない処理・二重の処理・偽の値がないかを見る。`app/api/route.ts` は 2,040 → 465 行（`lib/api/blockscout/` へ分割）、`app/api/tokens/[address]/route.ts` は 1,392 → 約 420 行、`tools/tokens.ts` は 1,496 → 約 750 行（後の 2 つは分割なし）。同じ作りが残っているのは `app/api/tokens/route.ts`（一覧。リクエストごとに全コントラクトと全トークンを読み、VRC-20 ごとにノードへ `totalSupply()` を聞く）
+- `any` は段階的に減らす（ESLint は `@typescript-eslint/no-explicit-any` を warn で数えている）
 
 ### テスト基盤（`tests/`）
 
@@ -1136,111 +1120,6 @@ import { logger } from '@/lib/logger';
 logger.info('MongoDB connected', { db: 'explorerDB' });
 logger.error('Sync failed', { error });
 ```
-
-### 提案アーキテクチャ（将来のリファクタリング）
-
-```
-lib/
-  types/                    # ✅ 集約された型定義
-    index.ts                # コア型（Block, Transaction, Account, Token など）
-
-  db/                       # ✅ データベース抽象化レイヤー
-    connection.ts           # シングルトン DB 接続マネージャー
-    base-repository.ts      # 共通 CRUD 操作を備えたベースリポジトリ
-    get-db.ts               # ✅ ネイティブ Db ハンドル取得（getDb/requireDb/tryGetDb）
-    index.ts                # バレルエクスポート
-
-  services/                 # ✅ ビジネスロジックレイヤー
-    nft.service.ts          # NFT 所有者計算（共有）
-
-  api/blockscout/           # ✅ Etherscan 互換 API のドメイン別モジュール
-    shared.ts               # 共有シングルトン（config/client/Token/応答ヘルパー）
-    account.ts              # account アクション
-    handlers.ts             # block/transaction/token/stats/logs/contract
-    proxy.ts                # JSON-RPC プロキシ
-    verification.ts         # コントラクト検証
-
-  contract/
-    solc-utils.ts           # ✅ Solidity コンパイラ補助（共有）
-
-  address/
-    format.ts               # ✅ アドレスページ向け表示整形・型
-    transfer-classification.ts # ✅ mint/burn 判定（依存ゼロ・client 安全）
-
-  logger.ts                 # ✅ 構造化ロガー
-
-  utils/                    # ✅ ユーティリティ関数
-    format.ts               # 整形ヘルパー（アドレス、時刻、数値）
-    index.ts                # バレルエクスポート
-
-app/
-  api/
-    route.ts                # ✅ 薄いディスパッチャ（465 行）
-    tokens/[address]/
-      route.ts              # ✅ NFT サービスを利用（2026-11 に書き直し）
-
-tools/
-  tokens.ts                 # ✅ 共有サービス/定数/ヘルパーを利用
-```
-
-### 残作業
-
-```
-lib/
-  db/repositories/          # TODO: エンティティ固有のリポジトリ
-    token.repository.ts     # Token 固有のクエリ
-    block.repository.ts
-    transaction.repository.ts
-    holder.repository.ts
-
-  services/                 # TODO: 追加サービス
-    token.service.ts        # トークンデータの集約
-    sync.service.ts         # ブロックチェーン同期ロジック
-```
-
-- `any` 型の段階的削減（ESLint で `@typescript-eslint/no-explicit-any` を warn 計上中）
-- DB スキーマと API レスポンス型の統一
-
-### 使用例
-
-**型を import:**
-```typescript
-import { Token, Transaction, Block, ZERO_ADDRESS } from '@/lib/types';
-```
-
-**NFT サービスを import:**
-```typescript
-import { getNftOwnershipFromDb, calculateNftOwnership } from '@/lib/services/nft.service';
-```
-
-**DB ハンドルを取得:**
-```typescript
-import { getDb, requireDb, tryGetDb } from '@/lib/db';
-```
-
-**ユーティリティを import:**
-```typescript
-import { formatTokenBalance, timeAgo, shortenAddress } from '@/lib/utils';
-```
-
-### 移行状況
-
-1. ✅ **フェーズ 1**: 型定義を統合した `lib/types/` を作成
-2. ✅ **フェーズ 2**: 接続マネージャーとベースリポジトリを備えた `lib/db/` を作成
-3. ✅ **フェーズ 3**: NFT サービスを備えた `lib/services/` を作成
-4. ✅ **フェーズ 4**: Token API をサービス利用にリファクタリング
-5. ✅ **フェーズ 5**: テスト基盤（Vitest）・構造化ロギング・DB ハンドル集約を整備
-6. ✅ **フェーズ 6**: Etherscan 互換 API（`app/api/route.ts`）をドメイン別モジュールへ分割
-7. ✅ **フェーズ 7**: モデル定義の一本化とスキーマ駆動のインデックス管理（2026-10, v0.8.5）
-8. 🔄 **フェーズ 8**: リポジトリパターンと残る大型ファイルの分割（進行中）
-
-### 利点
-
-- **保守性**: 複数ファイルではなく一箇所の変更で済む
-- **テスト容易性**: 純粋ロジックを個別に単体テストできる
-- **一貫性**: 同じロジックがどこでも同じ結果を生む
-- **型安全性**: 集約された型が不整合を防ぐ
-
 
 ## コミット署名（GPG）
 

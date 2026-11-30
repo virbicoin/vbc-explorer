@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getClient, getCode } from '@/lib/web3/provider';
 import { loadConfig } from '@/lib/config';
-import { Transaction, Market } from '@/lib/models';
+import { Transaction, Market } from '@/models/index';
 import { connectToDatabase } from '@/lib/db';
 import { toEther, toGwei } from '@/lib/etherUnits';
 import { enforceRateLimit } from '@/lib/security/rate-limits';

@@ -6,7 +6,15 @@ import {
   type Abi,
   type Hex,
 } from 'viem';
-import { Transaction, Block, InternalTransaction, connectDB } from '../../../../models/index';
+import {
+  Transaction,
+  Block,
+  InternalTransaction,
+  connectDB,
+  type IBlock,
+  type ITransaction,
+  type Plain,
+} from '../../../../models/index';
 import { getTransactionTypeGlobal, METHOD_IDS } from '../../../../lib/transaction-utils';
 import { tryGetDb } from '../../../../lib/db/get-db';
 import {
@@ -89,27 +97,8 @@ async function decodeInputData(
   return known ? { methodName: known.action, signature: null, params: null } : null;
 }
 
-// Transaction interface for type safety
-interface TransactionDocument {
-  hash: string;
-  from: string;
-  to: string;
-  value: string;
-  timestamp: Date;
-  blockNumber: number;
-  gas?: string;
-  status: number;
-  input?: string;
-}
-
-// Block interface for type safety
-interface BlockDocument {
-  number: number;
-  hash: string;
-  timestamp: Date;
-  miner: string;
-  uncles?: string[];
-}
+type TransactionDocument = Plain<ITransaction>;
+type BlockDocument = Plain<IBlock>;
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ hash: string }> }) {
   try {

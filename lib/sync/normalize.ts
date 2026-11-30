@@ -6,6 +6,8 @@
  * JSON-RPC answers as hex strings; both are converted here.
  */
 
+import type { IBlock, ITransaction, Plain } from '../../models/index';
+
 export interface RawBlockHeader {
   number: number;
   hash: string;
@@ -78,53 +80,11 @@ export interface ChainNode {
   getUncle(blockHash: string, index: number): Promise<RawUncle | null>;
 }
 
-export interface BlockDoc {
-  number: number;
-  hash: string;
-  parentHash: string;
-  nonce: string;
-  sha3Uncles: string;
-  logsBloom: string;
-  transactionsRoot: string;
-  stateRoot: string;
-  receiptRoot: string;
-  miner: string | null;
-  difficulty: string;
-  totalDifficulty: string;
-  extraData: string;
-  size: number;
-  gasLimit: number;
-  gasUsed: number;
-  timestamp: number;
-  transactions: string[];
-  uncles: string[];
-  /**
-   * Wei created for this block's uncles (uncle rewards + nephew rewards), as a
-   * decimal string. Set only on blocks with uncles; filled by the sync
-   * (lib/sync/uncle-rewards.ts) or by `npm run backfill-uncle-rewards`.
-   */
-  uncleReward?: string;
-  /** Base fee in wei as a decimal string; only on blocks of chains with London (EIP-1559). */
-  baseFeePerGas?: string;
-}
+/** A block as stored (models/index.ts IBlock), with the hashes of its transactions. */
+export type BlockDoc = Plain<IBlock> & { transactions: string[] };
 
-export interface TransactionDoc {
-  hash: string;
-  nonce: number;
-  blockHash: string;
-  blockNumber: number;
-  transactionIndex: number;
-  from: string | null;
-  to: string | null;
-  creates: string | null;
-  value: string;
-  gas: number;
-  gasUsed: number;
-  gasPrice: string;
-  input: string;
-  timestamp: number;
-  status: number | null;
-}
+/** A transaction as stored (models/index.ts ITransaction). */
+export type TransactionDoc = Plain<ITransaction>;
 
 const HEX_QUANTITY = /^0x[0-9a-f]+$/i;
 

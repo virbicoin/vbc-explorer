@@ -8,7 +8,7 @@
  */
 
 import type { Hash } from 'viem';
-import { Log } from '../../models/index';
+import { Log, type ILog, type Plain } from '../../models/index';
 import { getClient } from '../web3/provider';
 import { toNumber } from './normalize';
 import {
@@ -18,17 +18,8 @@ import {
   type StoredTransaction,
 } from './range-scan';
 
-export interface LogDoc {
-  address: string;
-  blockNumber: number;
-  blockHash: string;
-  transactionHash: string;
-  transactionIndex: number;
-  logIndex: number;
-  topics: string[];
-  data: string;
-  timestamp: number;
-}
+/** A log as stored (models/index.ts ILog). */
+export type LogDoc = Plain<ILog>;
 
 /** A receipt as the node answers `eth_getTransactionReceipt` (hex quantities). */
 export interface RawReceipt {

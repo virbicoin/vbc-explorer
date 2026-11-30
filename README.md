@@ -573,11 +573,10 @@ sequenceDiagram
 |-- hooks/                    # Custom React hooks
 |-- lib/
 |    |-- cache/               # In-memory caching
-|    |-- db/                  # Database abstraction layer
+|    |-- db/                  # Database helpers (connected handle, indexes, URI)
 |    |-- dex/                 # DEX utilities & cache service
 |    |-- security/            # Input validation & rate limiting
-|    |-- services/            # Business logic services
-|    |-- types/               # TypeScript type definitions
+|    |-- services/            # NFT ownership and metadata
 |    |-- utils/               # Utility functions
 |    |-- web3/                # Node client (viem): getClient(), callContract()
 |    |-- bigint-utils.ts      # BigInt utilities
@@ -585,7 +584,6 @@ sequenceDiagram
 |    |-- config.ts            # Server-side config
 |    |-- db.ts                # Database connection
 |    |-- etherUnits.ts        # Unit conversion
-|    |-- models.ts            # Model interfaces
 |    |-- price-service.ts     # Price data service
 |    |-- stats.ts             # Statistics utilities
 |    |-- supply.ts            # Supply calculation
@@ -632,7 +630,7 @@ sequenceDiagram
 
 ## Database Models
 
-All models are defined once in `models/index.ts` (`lib/models.ts` only re-exports it). Collection names are explicit and match the production database: `Block`, `Transaction`, `Account`, `Contract`, `Market`, `DexSwap`, `VerificationJob`, `tokens`, `tokentransfers`, `tokenholders`, `scan_progress`.
+All models are defined once in `models/index.ts`, and its interfaces are the only description of the stored documents (`Plain<IToken>` for a document read with `.lean()`). Collection names are explicit and match the production database: `Block`, `Transaction`, `Account`, `Contract`, `Market`, `DexSwap`, `VerificationJob`, `tokens`, `tokentransfers`, `tokenholders`, `scan_progress`.
 
 ### Block
 Stores block information (real-time sync via tools/sync.ts):

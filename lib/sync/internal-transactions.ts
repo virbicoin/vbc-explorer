@@ -25,7 +25,7 @@
 
 import { createClient, http, webSocket, type Transport } from 'viem';
 import { ipc } from 'viem/node';
-import { InternalTransaction } from '../../models/index';
+import { InternalTransaction, type IInternalTransaction, type Plain } from '../../models/index';
 import { blockTimes, loadRangeTransactions, type StoredTransaction } from './range-scan';
 
 /** One frame of a `trace_transaction` answer. */
@@ -54,26 +54,8 @@ export interface ParityTrace {
   blockNumber?: number;
 }
 
-/** The stored form of one frame (see models/index.ts IInternalTransaction). */
-export interface InternalTransactionDoc {
-  transactionHash: string;
-  index: number;
-  traceAddress: number[];
-  blockNumber: number;
-  blockHash: string;
-  transactionIndex: number;
-  timestamp: number;
-  type: string;
-  callType: string | null;
-  from: string;
-  to: string | null;
-  createdContract?: string;
-  value: string;
-  gas: string;
-  gasUsed: string | null;
-  error: string | null;
-  reverted: boolean;
-}
+/** The stored form of one frame (models/index.ts IInternalTransaction). */
+export type InternalTransactionDoc = Plain<IInternalTransaction>;
 
 /** The transaction a trace belongs to, as stored in `Transaction`. */
 export interface TraceContext {
