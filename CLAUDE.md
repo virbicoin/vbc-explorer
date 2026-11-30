@@ -361,6 +361,7 @@ const priceData = await getNativePrice();
 - `/api/config/client` は `tokenIcons` の一覧を返さない。`currency.icon` と `dex.wrappedNative` / `rewardToken` / `tokens` の `icon` は `configuredTokenIcon()` の値。DEX 画面が自分で組み立てるコインの項目（`lib/dex/config.ts` の `getNativeToken()`）はこの `currency.icon` を `logoURI` に入れる
 - プールの一覧と分析の画面は、ロゴをトークンのアドレスで結び付ける（シンボルで結ぶと、ラップドコインを「VBC」と表示する行でロゴが外れる）
 - 色（`tokenIcons` の `color`。頭文字の背景と、一覧のロゴの縁）はシンボルで引いたまま。飾りであってロゴではない
+- 本番 TK04 には 2026-11-30 23:46 に反映済み（r38）。反映前後の 228 個の応答の差は、ロゴの URL（パスや旧ドメインから `explorer.url` 付きの URL へ。ファームと、コイン・ラップドコインなどのトークン詳細には初めて入った）、`/api/config/client` の `tokenIcons` の削除、NFT の供給量だけだった
 - テスト: `tests/api/tokens-list.test.ts`（`configuredTokenIcon` / `tokenLogoUrl` / `getTokenLogos`）、`tests/lib/token-icon.test.ts`。画面は TK01 で、ページごとのアイコン（画像か頭文字か）を headless Chromium で一覧して確かめる。ファームのタブはウォレットがつながらないと出ないので、読み取り専用の代役の `window.ethereum` を入れて開く
 
 ### DEX 価格セキュリティ
@@ -428,7 +429,7 @@ export async function GET(request: NextRequest) {
 - 転送を読むのは `updateToken(address, kind, toBlock)` の 1 本。`kind` は `fungible`（VRC-20 と LP）か `nft`（VRC-721）で、保存済みの `type` から決める。`--update-single` も種類を見て読む（以前は VRC-20 を NFT として読み、`tokenId` に金額を入れた文書を書いていた）
 - 保有者の計算も `recomputeHolders()` の 1 本（BigInt。NFT は 1 回の転送で 1）。`percentage` は小数 2 桁で切り捨て。`tokens.holders` は dead アドレスを除いた数（行は残す。画面と一覧 API が同じ数を出す）
 - 供給量: NFT は今ある ID の数（最後の受け取り手が burn アドレスでない ID。トークン画面と同じ `calculateNftOwnership()`。2026-11-30 までは mint の数で、焼却した ID も数えていたので、一覧とトークン画面で数が違った）。代替可能トークンはコントラクトの `totalSupply()`（`storeSupply()`。毎回読む。ラップドコインの預け入れは Transfer を出さず、ペアはゼロアドレスに最小流動性を固定するので、転送の合計とは合わない）。答えないときだけ保有者の合計
-- `--recompute-holders`: 転送が保存されている全トークンの保有者・保有者数・供給量を、保存済みの転送から作り直す（ノードのログは読まない）。転送が 1 件もないトークン（Launchpad の登録が作成者の残高だけ入れたもの）は触らない。数え方を変えたときに 1 回流す（NFT の供給量の数え方を変えた 2026-11-30 の版を入れたあとも 1 回。流すまで、焼却のあった NFT コレクションの一覧の供給量は mint の数のまま）
+- `--recompute-holders`: 転送が保存されている全トークンの保有者・保有者数・供給量を、保存済みの転送から作り直す（ノードのログは読まない）。転送が 1 件もないトークン（Launchpad の登録が作成者の残高だけ入れたもの）は触らない。数え方を変えたときに 1 回流す（NFT の供給量の数え方を変えた 2026-11-30 の版を入れたあとも 1 回。流すまで、焼却のあった NFT コレクションの一覧の供給量は mint の数のまま。本番 TK04 は同日 23:47 に実施済み: 55 コレクションのうち 53 の保存値が変わり、一覧に出ているものでは SUGAR が 115 → 114）
 - NFT の転送のキーは `tokenAddress + tokenId + blockNumber + to`（1 つの取引が複数の Transfer を出す。`transactionHash` だけをキーにすると失われる）。VRC-20 は `transactionHash + logIndex`（`lib/sync/token-transfers.ts`）
 - 新しいトークンの判定は `probeToken()` だけ: name・symbol・decimals が答えれば VRC-20、そうでなく `supportsInterface(0x80ac58cd)` が true なら VRC-721、false を返したときだけ `tokenURI(1)` を試す（revert したら試さない。判定を広げると再スキャンで登録が増える）
 - `Contract` の文書は sync が先に作る。無いときだけ `$setOnInsert` で足す（`ERC` は `ERC_CODES`。以前は VRC-721 に 3 = ERC223 を書いていた）
@@ -436,7 +437,7 @@ export async function GET(request: NextRequest) {
 - 単発実行（フラグ付き）は終わったら `process.exit(0)` する。キャッシュのタイマーなどが残り、以前は終了しなかった
 - テストは `tests/tools/tokens.test.ts`（`main()` を通す）。ロジックを変えたら、TK01 で `~/tokens-refactor/` の `reset.js` → `tokens --once` → `export.js` の結果を前後で比べる
 - LP の登録は 1 本: LP 同期・スキャン・コントラクトが作ったコントラクトの採用のどれが先に見つけても、`registerTokenContract()` で登録して `markPair()` が LP として名前を付ける（2026-11-30 まで、LP 同期が先だと `verified: true`・既定値なしの別の形の文書になっていた）
-- Launchpad のトークンも登録順に依存しない: スキャンが先に登録した文書にも、Launchpad の同期（`lib/launchpad/sync.ts` の `registerFactoryToken()`）がチェーンの言うロゴ・説明・サイト（`logoUrl` と `metadata`）を入れる。チェーンが値を持たない項目は保存値を残す（2026-11-30 まで、スキャンが先だと `metadata` が入らず、Etherscan 形式の `tokeninfo` の `description` / `website` が空だった）
+- Launchpad のトークンも登録順に依存しない: スキャンが先に登録した文書にも、Launchpad の同期（`lib/launchpad/sync.ts` の `registerFactoryToken()`）がチェーンの言うロゴ・説明・サイト（`logoUrl` と `metadata`）を入れる。チェーンが値を持たない項目は保存値を残す（2026-11-30 まで、スキャンが先だと `metadata` が入らず、Etherscan 形式の `tokeninfo` の `description` / `website` が空だった。本番 TK04 では反映後の最初の同期が 6 トークンに入れた）
 - 残っている制限（未修正）: `adoptContractsCreatedByContracts()` は、コントラクトが作ったコントラクトを毎回すべて読む（VirBiCoin は 44 件。ファクトリーが何百万もコントラクトを作るチェーンでは、位置を覚えて差分だけ読む形に変える）
 
 ### トークン詳細 API（app/api/tokens/[address]/route.ts）
@@ -622,6 +623,7 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 ### 本番反映時の注意
 - 設定の変更は要らない（本番の `network.wsUrl` は以前から入っている）。nginx も変えない（WebSocket の接続先はノード側のホスト）
 - 確かめ方: ホームを開いて開発者ツールのネットワークで `wss://…` の接続と、通知ごとの `/api/realtime` を見る。TK01 では通知から 2〜6 秒で表示された
+- **本番 TK04 には 2026-11-30 23:46 に反映済み**（r38、承認あり）。本番のホームでも、通知から 1.6〜5.6 秒で新しいブロックが出た（定期の読み直しは 15 秒おき）
 
 ## 修正（2026-11-30）: 古いブロックの receiptRoot・ブロック一覧の取引数
 
