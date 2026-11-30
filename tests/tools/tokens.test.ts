@@ -1,0 +1,506 @@
+/**
+ * tools/tokens.ts, run as the worker and the command line run it (`main()`): token contracts
+ * found among the stored creations, their transfers, holders and supply. mongodb-memory-server;
+ * the node answers from the tables below.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import {
+  Block,
+  Contract,
+  InternalTransaction,
+  ScanProgress,
+  Token,
+  TokenHolder,
+  TokenTransfer,
+  Transaction,
+} from '@/models/index';
+import { TRANSFER_TOPIC } from '@/lib/sync/token-transfers';
+import { main } from '@/tools/tokens';
+
+const pad = (prefix: string) => `0x${prefix.padEnd(40, '0')}`;
+const ZERO = pad('');
+const ALICE = pad('a11ce');
+const BOB = pad('b0b');
+const COIN = pad('c014');
+const NFT = pad('f721');
+const NFT_BY_URI = pad('f722');
+const ROUTER = pad('c0de');
+const FACTORY = pad('fac');
+const PAIR = pad('9a12');
+const SPAM = pad('5ba3');
+const WRAPPED = pad('3e7');
+const topic = (address: string) => `0x${'0'.repeat(24)}${address.slice(2)}`;
+const uint = (value: number | bigint) => `0x${value.toString(16).padStart(64, '0')}`;
+const txHash = (n: number) => `0x${String(n).padStart(64, '0')}`;
+const GENESIS_TIME = 1_760_000_000;
+
+/** What the contracts answer: `${address}.${function}`; anything else reverts. */
+const chain = new Map<string, unknown>();
+/** The logs eth_getLogs returns, filtered by address and block range like a node. */
+let logs: Array<Record<string, unknown>> = [];
+/** eth_getLogs ranges asked for, per address. */
+let asked: Array<{ address: string; from: number; to: number }> = [];
+
+vi.mock('@/lib/web3/provider', async (original) => ({
+  ...(await original<typeof import('@/lib/web3/provider')>()),
+  callContract: vi.fn(async (_abi: unknown, address: string, fn: string) => {
+    const key = `${address.toLowerCase()}.${fn}`;
+    if (!chain.has(key)) throw new Error(`${fn}(): execution reverted`);
+    return chain.get(key);
+  }),
+  getClient: () => ({
+    request: async ({
+      method,
+      params,
+    }: {
+      method: string;
+      params: Array<Record<string, string>>;
+    }) => {
+      if (method !== 'eth_getLogs') throw new Error(`unexpected ${method}`);
+      const [{ address, fromBlock, toBlock }] = params;
+      asked.push({ address, from: Number(fromBlock), to: Number(toBlock) });
+      return logs.filter(
+        (log) =>
+          log.address === address &&
+          Number(log.blockNumber) >= Number(fromBlock) &&
+          Number(log.blockNumber) <= Number(toBlock)
+      );
+    },
+  }),
+}));
+
+// a plain block explorer (no DEX, no Launchpad) with two confirmations, whatever config.json says
+vi.mock('@/lib/config', async (original) => {
+  const actual = await original<typeof import('@/lib/config')>();
+  const config = { ...actual.readConfig(), quiet: true, sync: { confirmations: 2 } };
+  return {
+    ...actual,
+    readConfig: () => config,
+    loadConfig: () => config,
+    getFeatures: () => ({ ...actual.getFeatures(), dex: false, launchpad: false }),
+  };
+});
+
+// VRC-1155 has its own tests (tests/sync/erc1155.test.ts)
+vi.mock('@/lib/sync/erc1155', async (original) => ({
+  ...(await original<typeof import('@/lib/sync/erc1155')>()),
+  syncErc1155ToConfirmedHead: vi.fn(async () => ({
+    ranges: 0,
+    transfers: 0,
+    registered: [],
+    lastScannedBlock: 0,
+  })),
+}));
+
+let mongod: MongoMemoryServer;
+let uri: string;
+
+/** main() closes the connection after a one-off run: open it again to look at the result. */
+async function run(...args: string[]) {
+  await main(args);
+  if (mongoose.connection.readyState !== 1) await mongoose.connect(uri);
+}
+
+const transferLog = (
+  address: string,
+  n: number,
+  block: number,
+  from: string,
+  to: string,
+  value: number | bigint,
+  logIndex = 0
+) => ({
+  address,
+  topics: [TRANSFER_TOPIC, topic(from), topic(to)],
+  data: uint(value),
+  blockNumber: `0x${block.toString(16)}`,
+  transactionHash: txHash(n),
+  logIndex: `0x${logIndex.toString(16)}`,
+});
+const nftLog = (n: number, block: number, from: string, to: string, tokenId: number) => ({
+  address: NFT,
+  topics: [TRANSFER_TOPIC, topic(from), topic(to), uint(tokenId)],
+  data: '0x',
+  blockNumber: `0x${block.toString(16)}`,
+  transactionHash: txHash(n),
+  logIndex: '0x0',
+});
+
+async function storeBlocks(upTo: number) {
+  const have = await Block.countDocuments();
+  const blocks = [];
+  for (let number = have; number <= upTo; number++) {
+    blocks.push({ number, hash: txHash(900_000 + number), timestamp: GENESIS_TIME + number * 10 });
+  }
+  if (blocks.length) await Block.collection.insertMany(blocks);
+}
+
+const holdersOf = async (tokenAddress: string) =>
+  (await TokenHolder.collection.find({ tokenAddress }).sort({ rank: 1 }).toArray()).map(
+    ({ holderAddress, balance, percentage, rank }) => ({ holderAddress, balance, percentage, rank })
+  );
+const tokenAt = async (address: string) =>
+  (await Token.collection.findOne({ address })) as Record<string, unknown> | null;
+
+beforeAll(async () => {
+  mongod = await MongoMemoryServer.create();
+  uri = mongod.getUri('explorerDB_tokens_tool');
+  process.env.MONGODB_URI = uri;
+  await mongoose.connect(uri);
+}, 180_000);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  if (mongod) await mongod.stop();
+});
+
+beforeEach(async () => {
+  if (mongoose.connection.readyState !== 1) await mongoose.connect(uri);
+  await mongoose.connection.db?.dropDatabase();
+  chain.clear();
+  logs = [];
+  asked = [];
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+
+  await storeBlocks(40);
+  await Transaction.collection.insertMany([
+    { hash: txHash(1), from: ALICE, to: null, creates: COIN, blockNumber: 5 },
+    { hash: txHash(2), from: ALICE, to: null, creates: NFT, blockNumber: 6 },
+    { hash: txHash(3), from: ALICE, to: null, creates: ROUTER, blockNumber: 7 },
+    { hash: txHash(4), from: ALICE, to: null, creates: NFT_BY_URI, blockNumber: 8 },
+    { hash: txHash(5), from: ALICE, to: null, creates: SPAM, blockNumber: 9 },
+    { hash: txHash(6), from: ALICE, to: ROUTER, creates: null, blockNumber: 10 },
+  ]);
+  // the sync registered the coin's contract already; the NFT's is new to the database
+  await Contract.collection.insertOne({ address: COIN, contractName: 'From the sync', ERC: 2 });
+
+  for (const [fn, value] of Object.entries({
+    name: 'Coin',
+    symbol: 'COIN',
+    decimals: 6,
+    totalSupply: 1_000_000n,
+  })) {
+    chain.set(`${COIN}.${fn}`, value);
+  }
+  // an NFT by ERC-165; one that only has tokenURI; a router that is neither
+  chain.set(`${NFT}.supportsInterface`, true);
+  chain.set(`${NFT}.name`, 'Cats');
+  chain.set(`${NFT}.symbol`, 'CAT');
+  chain.set(`${NFT_BY_URI}.supportsInterface`, false);
+  chain.set(`${NFT_BY_URI}.tokenURI`, 'https://meta.example/1');
+  chain.set(`${NFT_BY_URI}.name`, 'Old style');
+  chain.set(`${NFT_BY_URI}.symbol`, 'OLD');
+  chain.set(`${SPAM}.name`, 'http://127.0.0.1:2375/version');
+  chain.set(`${SPAM}.symbol`, 'SPAM');
+  chain.set(`${SPAM}.decimals`, 18);
+
+  logs = [
+    transferLog(COIN, 11, 11, ZERO, ALICE, 1_000_000),
+    // two transfers of the coin in one transaction
+    transferLog(COIN, 12, 12, ALICE, BOB, 250_000, 0),
+    transferLog(COIN, 12, 12, ALICE, FACTORY, 1, 1),
+    nftLog(21, 13, ZERO, ALICE, 1),
+    nftLog(22, 14, ZERO, ALICE, 2),
+    nftLog(23, 15, ZERO, BOB, 3),
+    nftLog(24, 16, ALICE, BOB, 1),
+    nftLog(25, 17, BOB, ZERO, 3),
+    // beyond the confirmed head (40 - 2 - 1 = 37): not read yet
+    transferLog(COIN, 13, 39, BOB, ALICE, 50_000),
+  ];
+});
+
+describe('npm run tokens -- --once', () => {
+  it('registers the tokens among the created contracts and nothing else', async () => {
+    await run('--once');
+    const tokens = await Token.collection.find().sort({ address: 1 }).toArray();
+    expect(
+      tokens.map(({ address, type, name, symbol, decimals }) => ({
+        address,
+        type,
+        name,
+        symbol,
+        decimals,
+      }))
+    ).toEqual(
+      [
+        {
+          address: SPAM,
+          type: 'VRC-20',
+          name: 'http://127.0.0.1:2375/version',
+          symbol: 'SPAM',
+          decimals: 18,
+        },
+        { address: COIN, type: 'VRC-20', name: 'Coin', symbol: 'COIN', decimals: 6 },
+        { address: NFT, type: 'VRC-721', name: 'Cats', symbol: 'CAT', decimals: 0 },
+        { address: NFT_BY_URI, type: 'VRC-721', name: 'Old style', symbol: 'OLD', decimals: 0 },
+      ].sort((a, b) => a.address.localeCompare(b.address))
+    );
+    // a name that is a URL is kept out of the lists; a failing totalSupply() counts as 0
+    expect(await tokenAt(SPAM)).toMatchObject({
+      hidden: true,
+      hiddenReason: 'url-name',
+      supply: '0',
+    });
+    expect(await tokenAt(COIN)).toMatchObject({ hidden: false });
+    expect(await tokenAt(ROUTER)).toBeNull();
+
+    // the sync's contract record stays; a missing one is added with the token standard's code
+    expect(await Contract.collection.findOne({ address: COIN })).toMatchObject({
+      contractName: 'From the sync',
+    });
+    expect(await Contract.collection.findOne({ address: NFT })).toMatchObject({
+      contractName: 'Cats',
+      tokenName: 'Cats',
+      symbol: 'CAT',
+      ERC: 721,
+      verified: false,
+      blockNumber: 6,
+    });
+    expect(await Contract.collection.findOne({ address: ROUTER })).toBeNull();
+    expect(await ScanProgress.collection.findOne({ scanType: 'tokens' })).toMatchObject({
+      lastScannedBlock: 40,
+    });
+  });
+
+  it('stores the transfers up to the confirmed head, one document per event', async () => {
+    await run('--once');
+    const coin = await TokenTransfer.collection
+      .find({ tokenAddress: COIN })
+      .sort({ blockNumber: 1, logIndex: 1 })
+      .toArray();
+    expect(
+      coin.map(({ transactionHash, logIndex, from, to, value, blockNumber }) => ({
+        transactionHash,
+        logIndex,
+        from,
+        to,
+        value,
+        blockNumber,
+      }))
+    ).toEqual([
+      {
+        transactionHash: txHash(11),
+        logIndex: 0,
+        from: ZERO,
+        to: ALICE,
+        value: '1000000',
+        blockNumber: 11,
+      },
+      {
+        transactionHash: txHash(12),
+        logIndex: 0,
+        from: ALICE,
+        to: BOB,
+        value: '250000',
+        blockNumber: 12,
+      },
+      {
+        transactionHash: txHash(12),
+        logIndex: 1,
+        from: ALICE,
+        to: FACTORY,
+        value: '1',
+        blockNumber: 12,
+      },
+    ]);
+    expect(coin[0].timestamp).toEqual(new Date((GENESIS_TIME + 110) * 1000));
+    expect(coin[0].tokenId).toBeUndefined();
+
+    const nft = await TokenTransfer.collection
+      .find({ tokenAddress: NFT })
+      .sort({ blockNumber: 1 })
+      .toArray();
+    expect(
+      nft.map(({ from, to, value, tokenId, blockNumber }) => ({
+        from,
+        to,
+        value,
+        tokenId,
+        blockNumber,
+      }))
+    ).toEqual([
+      { from: ZERO, to: ALICE, value: '1', tokenId: 1, blockNumber: 13 },
+      { from: ZERO, to: ALICE, value: '1', tokenId: 2, blockNumber: 14 },
+      { from: ZERO, to: BOB, value: '1', tokenId: 3, blockNumber: 15 },
+      { from: ALICE, to: BOB, value: '1', tokenId: 1, blockNumber: 16 },
+      { from: BOB, to: ZERO, value: '1', tokenId: 3, blockNumber: 17 },
+    ]);
+    expect(nft[0].logIndex).toBeUndefined();
+    expect((await tokenAt(COIN))?.transfersScannedTo).toBe(37);
+    expect((await tokenAt(NFT))?.transfersScannedTo).toBe(37);
+  });
+
+  it('ranks the holders and sets the supply: what holders have, or the tokens minted', async () => {
+    await run('--once');
+    expect(await holdersOf(COIN)).toEqual([
+      { holderAddress: ALICE, balance: '749999', percentage: 74.99, rank: 1 },
+      { holderAddress: BOB, balance: '250000', percentage: 25, rank: 2 },
+      { holderAddress: FACTORY, balance: '1', percentage: 0, rank: 3 },
+    ]);
+    expect(await tokenAt(COIN)).toMatchObject({
+      supply: '1000000',
+      totalSupply: '1000000',
+      holders: 3,
+    });
+    // id 1 went to Bob, id 3 was burned
+    expect(await holdersOf(NFT)).toEqual([
+      { holderAddress: ALICE, balance: '1', percentage: 50, rank: 1 },
+      { holderAddress: BOB, balance: '1', percentage: 50, rank: 2 },
+    ]);
+    expect(await tokenAt(NFT)).toMatchObject({ supply: '3', totalSupply: '3', holders: 2 });
+    // no transfers: nothing to compute
+    expect(await holdersOf(NFT_BY_URI)).toEqual([]);
+  });
+
+  it('ranks by balance, not by who appeared first', async () => {
+    logs.push(transferLog(COIN, 15, 20, ALICE, BOB, 600_000));
+    await run('--once');
+    expect(await holdersOf(COIN)).toEqual([
+      { holderAddress: BOB, balance: '850000', percentage: 85, rank: 1 },
+      { holderAddress: ALICE, balance: '149999', percentage: 14.99, rank: 2 },
+      { holderAddress: FACTORY, balance: '1', percentage: 0, rank: 3 },
+    ]);
+  });
+
+  it("reads on from each token's marker and drops a holder who sold everything", async () => {
+    await run('--once');
+    asked = [];
+    await storeBlocks(60);
+    logs.push(transferLog(COIN, 14, 45, BOB, ALICE, 200_000));
+    await run('--once');
+    // from the block after the marker (37) to the new confirmed head (60 - 2 - 1)
+    expect(asked.filter((range) => range.address === COIN)).toEqual([
+      { address: COIN, from: 38, to: 57 },
+    ]);
+    expect(await holdersOf(COIN)).toEqual([
+      { holderAddress: ALICE, balance: '999999', percentage: 99.99, rank: 1 },
+      { holderAddress: FACTORY, balance: '1', percentage: 0, rank: 2 },
+    ]);
+    expect(await tokenAt(COIN)).toMatchObject({ holders: 2, transfersScannedTo: 57 });
+    expect(await TokenTransfer.collection.countDocuments({ tokenAddress: COIN })).toBe(5);
+
+    // nothing new: no range is asked for twice
+    asked = [];
+    await run('--once');
+    expect(asked).toEqual([]);
+  });
+
+  it('keeps the marker when a block of the events is not stored yet', async () => {
+    await Block.collection.deleteOne({ number: 12 });
+    await run('--once');
+    expect(await TokenTransfer.collection.countDocuments({ tokenAddress: COIN })).toBe(0);
+    expect((await tokenAt(COIN))?.transfersScannedTo).toBeUndefined();
+    // the other token is not held up
+    expect((await tokenAt(NFT))?.transfersScannedTo).toBe(37);
+  });
+
+  it('registers a token a contract created, a pair as an LP token named after its tokens', async () => {
+    const MADE = pad('3ade');
+    await InternalTransaction.collection.insertMany([
+      {
+        transactionHash: txHash(31),
+        index: 1,
+        traceAddress: [0],
+        from: FACTORY,
+        createdContract: MADE,
+        reverted: false,
+        blockNumber: 20,
+      },
+      {
+        transactionHash: txHash(32),
+        index: 1,
+        traceAddress: [0],
+        from: FACTORY,
+        createdContract: PAIR,
+        reverted: false,
+        blockNumber: 21,
+      },
+      // a creation that was rolled back, and a top-level one (the scan's, not stored as a transaction here)
+      {
+        transactionHash: txHash(33),
+        index: 1,
+        traceAddress: [0],
+        from: FACTORY,
+        createdContract: pad('dead1'),
+        reverted: true,
+        blockNumber: 22,
+      },
+      {
+        transactionHash: txHash(34),
+        index: 0,
+        traceAddress: [],
+        from: ALICE,
+        createdContract: pad('dead2'),
+        reverted: false,
+        blockNumber: 23,
+      },
+    ]);
+    for (const address of [MADE, PAIR, pad('dead1'), pad('dead2')]) {
+      chain.set(`${address}.name`, 'Made');
+      chain.set(`${address}.symbol`, 'MADE');
+      chain.set(`${address}.decimals`, 18);
+      chain.set(`${address}.totalSupply`, 5n);
+    }
+    chain.set(`${PAIR}.token0`, WRAPPED);
+    chain.set(`${PAIR}.token1`, COIN);
+    chain.set(`${WRAPPED}.symbol`, 'WETH');
+    await run('--once');
+    expect(await tokenAt(MADE)).toMatchObject({ type: 'VRC-20', name: 'Made', supply: '5' });
+    expect(await tokenAt(PAIR)).toMatchObject({
+      type: 'LP',
+      name: 'WETH-COIN LP',
+      symbol: 'WETH-COIN',
+    });
+    expect(await tokenAt(pad('dead1'))).toBeNull();
+    expect(await tokenAt(pad('dead2'))).toBeNull();
+  });
+});
+
+describe('one-off runs', () => {
+  it('--update-single reads a token as what it is', async () => {
+    await run('--once');
+    await storeBlocks(60);
+    logs.push(transferLog(COIN, 14, 45, BOB, ALICE, 200_000), nftLog(26, 46, ALICE, BOB, 2));
+    await run('--update-single', COIN.toUpperCase().replace('0X', '0x'));
+    expect(
+      await TokenTransfer.collection.countDocuments({
+        tokenAddress: COIN,
+        tokenId: { $exists: true },
+      })
+    ).toBe(0);
+    expect((await holdersOf(COIN))[0]).toMatchObject({ holderAddress: ALICE, balance: '999999' });
+    // the NFT was not touched
+    expect((await tokenAt(NFT))?.transfersScannedTo).toBe(37);
+
+    await run('--update-single', NFT);
+    expect(await holdersOf(NFT)).toEqual([
+      { holderAddress: BOB, balance: '2', percentage: 100, rank: 1 },
+    ]);
+    await expect(main(['--update-single', ROUTER])).rejects.toThrow(
+      /No VRC-20, LP or VRC-721 token/
+    );
+  });
+
+  it('--update-all-vrc20 and --update-all-vrc721 each read their kind only', async () => {
+    await Token.collection.insertMany([
+      { address: COIN, type: 'ERC20', decimals: 6 },
+      { address: NFT, type: 'VRC721', decimals: 0 },
+    ]);
+    await run('--update-all-vrc20');
+    expect(await TokenTransfer.collection.countDocuments({ tokenAddress: COIN })).toBe(3);
+    expect(await TokenTransfer.collection.countDocuments({ tokenAddress: NFT })).toBe(0);
+    await run('--update-all-vrc721');
+    expect(await TokenTransfer.collection.countDocuments({ tokenAddress: NFT })).toBe(5);
+  });
+
+  it('--rescan looks at the creations again', async () => {
+    await run('--once');
+    await Token.collection.deleteOne({ address: NFT });
+    await run('--once');
+    expect(await tokenAt(NFT)).toBeNull();
+    await run('--rescan', '--once');
+    expect(await tokenAt(NFT)).toMatchObject({ type: 'VRC-721' });
+  });
+});

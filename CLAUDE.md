@@ -237,7 +237,7 @@ npm run worker            # 有効なジョブを前面で実行（--only sync,t
 
 # 各ジョブを単独で / 一回だけのメンテナンス
 npm run sync            # ブロックチェーンデータを同期
-npm run tokens          # トークン（NFT/ERC20）データを同期
+npm run tokens          # トークンのジョブをタイマーで実行（-- --once: 全ジョブを 1 回だけ / --rescan / --update-all-vrc20 / --update-all-vrc721 / --update-single <address> / --sync-lp-tokens / --sync-launchpad / --sync-erc1155）
 npm run richlist        # 残高を差分で 1 回更新（-- --from 0 で全部やり直し）
 npm run price           # 価格 + DEX スワップデータを更新（価格 API / DEX プール）
 npm run internal-txs    # 内部取引をコールトレースから索引（--once / --from <block> / --status）
@@ -398,11 +398,20 @@ export async function GET(request: NextRequest) {
 
 ## 主要な実装の詳細
 
-### NFT トークン転送（tools/tokens.ts）
+### トークンのジョブ（tools/tokens.ts）
 
-NFT 転送の同期では、`tokenAddress + tokenId + blockNumber + to` を一意キーとして使います。これは次の理由から重要です。
-- 1 つのトランザクションが複数の Transfer イベントを発行することがある（バッチ mint/burn）
-- `transactionHash` だけをキーにすると、データが失われてしまう
+2026-11-30 に整理した（約 1,500 行 → 約 750 行。保存されるデータは変えていない。TK01 で空の状態から古い版と新しい版を走らせ、tokens 185・tokentransfers 4,220・Contract 231 が一致。tokenholders は NFT の `percentage` の桁だけが違う）。
+
+- ジョブは `JOBS` の 1 つの表（名前・間隔・関数）。起動時に全ジョブを順に 1 回、そのあと各自のタイマー。前の回が終わっていなければ次の回は始めない。`--once` は 1 巡して終了する
+- 転送を読むのは `updateToken(address, kind, toBlock)` の 1 本。`kind` は `fungible`（VRC-20 と LP）か `nft`（VRC-721）で、保存済みの `type` から決める。`--update-single` も種類を見て読む（以前は VRC-20 を NFT として読み、`tokenId` に金額を入れた文書を書いていた）
+- 保有者の計算も `recomputeHolders()` の 1 本（BigInt。NFT は 1 回の転送で 1）。`percentage` は小数 2 桁で切り捨て。NFT の供給量は mint の数、代替可能トークンは保有者の合計
+- NFT の転送のキーは `tokenAddress + tokenId + blockNumber + to`（1 つの取引が複数の Transfer を出す。`transactionHash` だけをキーにすると失われる）。VRC-20 は `transactionHash + logIndex`（`lib/sync/token-transfers.ts`）
+- 新しいトークンの判定は `probeToken()` だけ: name・symbol・decimals が答えれば VRC-20、そうでなく `supportsInterface(0x80ac58cd)` が true なら VRC-721、false を返したときだけ `tokenURI(1)` を試す（revert したら試さない。判定を広げると再スキャンで登録が増える）
+- `Contract` の文書は sync が先に作る。無いときだけ `$setOnInsert` で足す（`ERC` は `ERC_CODES`。以前は VRC-721 に 3 = ERC223 を書いていた）
+- ABI は人が読める形式の 1 つの配列（`callContract` が解釈する）。JSON の ABI を足さない
+- 単発実行（フラグ付き）は終わったら `process.exit(0)` する。キャッシュのタイマーなどが残り、以前は終了しなかった
+- テストは `tests/tools/tokens.test.ts`（`main()` を通す）。ロジックを変えたら、TK01 で `~/tokens-refactor/` の `reset.js` → `tokens --once` → `export.js` の結果を前後で比べる
+- 残っている順序依存（未修正）: LP を LP 同期が先に登録すると `verified: true`・既定値なしの文書、スキャンが先だと `verified: false` の文書になる。Launchpad のトークンも、スキャンが先に登録すると `metadata` / `logoUrl` が入らない
 
 ### トークン詳細 API（app/api/tokens/[address]/route.ts）
 
@@ -462,7 +471,7 @@ API は、次の複数の手がかりからトークンの種類を推定しま�
 ## よくある問題と解決策
 
 ### NFT トークン ID の欠落
-一部の NFT が表示されないときは、`npm run tokens` を実行して再同期してください。同期ツールは、1 つのトランザクションに複数の Transfer イベントが含まれる場合も正しく処理します。
+一部の NFT が表示されないときは、`npm run tokens -- --update-single <address>`（1 つのトークン）か `-- --update-all-vrc721` を実行する。1 つのトランザクションに複数の Transfer イベントがあっても、1 件ずつ保存される。
 
 ### トークンアイコンが表示されない（旧ドメイン 502）
 Launchpad トークン（例: STEN/VBCAT）のアイコンが消える場合、オンチェーンの `logoUrl()` が旧エクスプローラードメイン `explorer.digitalregion.jp`（現在は HTTP 502）を指していることが原因です。`/api/tokens` は次の方針でこれを解決します。
@@ -1088,7 +1097,7 @@ DefiLlama はこのエクスプローラーを VirBiCoin の Blockscout とし�
 2. **大きなファイル**
    - ~~`app/api/route.ts`（約 2040 行）~~ → ✅ 465 行へ分割（`lib/api/blockscout/` に account/handlers/proxy/verification/shared を分離）
    - ~~`app/api/tokens/[address]/route.ts`（約 1500 行）~~ → ✅ 約 420 行（2026-11。分割ではなく、使われない処理と偽の値を消した）
-   - `tools/tokens.ts`（約 1550 行・残）
+   - ~~`tools/tokens.ts`（約 1550 行）~~ → ✅ 約 750 行（2026-11。VRC-20 用と VRC-721 用に二重だった処理を 1 つにした）
 
 3. **DB アクセスの分散**
    - ~~API ルート全体で `mongoose.connection.db` を直接使用~~ → ✅ `lib/db/get-db.ts`（`getDb`/`requireDb`/`tryGetDb`）に集約済み
@@ -1189,7 +1198,6 @@ lib/
     sync.service.ts         # ブロックチェーン同期ロジック
 ```
 
-- `app/api/tokens/[address]/route.ts` / `tools/tokens.ts` のさらなる分割
 - `any` 型の段階的削減（ESLint で `@typescript-eslint/no-explicit-any` を warn 計上中）
 - DB スキーマと API レスポンス型の統一
 

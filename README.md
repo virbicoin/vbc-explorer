@@ -1146,7 +1146,7 @@ npm run sync -- --sync-all              # sync everything again from startBlock
 npm run worker       # all jobs config.json enables (--plan: list them, --only: some of them)
 npm run sync         # Blockchain synchronization
 npm run richlist     # Rich list calculation
-npm run tokens       # Token and NFT tracking
+npm run tokens       # Token and NFT tracking (--once: every job once; --help lists the one-off runs)
 npm run price        # Price monitoring
 npm run internal-txs # Internal transactions from call traces (--once / --from <block> / --status)
 npm run logs         # Event logs from the node's receipts (--once / --from <block> / --status)
