@@ -668,6 +668,14 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - 本番のルーター（SimpleRouterV2、検証済み）は `removeLiquidity` と `removeLiquidityVBC` を持ち、`removeLiquidityVBC` は過去に 2 回成功している。ペアは `approve` / `transferFrom` を持つ
 - テスト: `tests/lib/dex-router.test.ts`（ウォレットの代役は、本物と同じく例外を投げない）
 
+### DEX: ラップドコインのアドレスがゼロになっていた（レビューの確認中に見つけた別件）
+
+- **本番で 2026-11-27 の反映から、VBC を含むスワップの見積もり・流動性の画面が動いていなかった。** `/api/dex/config` の `contracts.wrappedNative` がゼロアドレスで、画面（`initializeDexConfig()`）はそれを `/api/config/client` の正しい値より優先していた。VBC のペアは `getPair(0x000…, トークン)`、経路は `[0x000…, トークン]` になり、`getAmountsOut` は revert する
+- 原因は 181de24（2026-11-27、「汎用コードに VirBiCoin の名前を書かない」）: `fetchDexConfig()` はラップドコインを `WETH()`、なければ `W<通貨記号>()` で読むが、`/api/dex/config` が `setMinimalConfig()` に通貨を渡していなかった。記号が既定の `ETH` になって 2 回とも `WETH()` を呼び、失敗してゼロアドレスを返していた
+- 直し方: ルートが通貨を渡す。サーバーが知っているアドレス（`dex.wrappedNative`）があれば、ゼロを返さない。画面は、DEX の API のアドレスがゼロや不正なら採らない
+- **アドレスの読み取りに失敗した結果（ゼロアドレス）で、分かっているアドレスを上書きしない。** 一覧やアイコンの確認では気づけない（画面は表示される。見積もりだけが出ない）。DEX を触る変更のあとは、スワップ画面に額を入れて見積もりが出ることを見る（TK01 なら `getAmountsOut` の経路の先頭がラップドコインであること）
+- テスト: `tests/api/dex-config.test.ts`（偽の JSON-RPC。`WVBC()` だけに答えるルーター、`WETH()` のルーター、どちらにも答えないルーター）
+
 ### 同期: ブロックは最後に書く・保存済みのチェーンを読むジョブは穴を越えない
 
 - **取引を先に、ブロックを最後に書く**（`replaceBlock()` と一括取り込み）。「ブロックが保存されている」ことが「その取引も保存されている」ことの印になる。以前はブロックが先で、2 つの書き込みの間で失敗するとブロックだけが残り、次の試行は「ハッシュが同じなので済み」として取引を入れなかった
@@ -689,7 +697,8 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 ### 本番反映時の注意
 - 反映後の最初のトークンのジョブで、VRC-721 の転送（本番は 55 コレクション・1,225 件）が新しい形式（`logIndex` つき）に置き換わる（TK01 では起動から 10 秒で終わり、転送数・保有者・供給量は前後で同じだった）。コレクションごとに全履歴を 1 回読み直す（explorerDB への書き込み。承認が要る。反映前に `tokentransfers` と `tokenholders` を mongodump）。確かめ: 「`tokenId` があり `tokenType` が VRC-1155 でなく `logIndex` のない文書」が 0 件、件数が減っていない（上書きされていた転送があれば増える）
 - 同期の起動時に `📚 Block N is not stored` と出たら、その高さから埋め戻している（本番は穴がないので出ない）
-- DEX の画面は、引き出しのボタンが「Approve LP Tokens」→「Remove Liquidity」の 2 段になる
+- DEX の画面は、引き出しのボタンが「Approve LP Tokens」→「Remove Liquidity」の 2 段になる。TK01 で確かめた（2026-12-01）: LP を持つアドレスの代役ウォレットで、承認は「ペアの `approve(ルーター, 引き出す量)`」、引き出しは「ルーターの `removeLiquidityVBC`」の 1 件だけを頼む。その取引をノードで試算すると（承認だけ state override で与える）、見積もりどおりの STEN と VBC が 1 件で届き、承認なしでは `INSUFFICIENT_ALLOWANCE` で何も動かない
+- 反映後、スワップ画面で VBC の見積もりが出ることを確かめる（上の別件）
 
 ## 新機能（2026-11）: イベントログの索引と Blockscout v2 の追加 API
 
