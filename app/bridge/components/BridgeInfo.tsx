@@ -9,6 +9,7 @@ import {
 } from '@heroicons/react/24/outline';
 import type { ComponentType } from 'react';
 import { useBridge } from './BridgeProvider';
+import { hasDepositFee } from '../lib/config';
 
 function shortenAddress(addr: string): string {
   if (!addr || addr.length < 12) return addr;
@@ -65,7 +66,9 @@ export function BridgeInfo() {
     {
       Icon: SparklesIcon,
       title: `Mint ${remote.wrappedSymbol}`,
-      body: `An equal amount of ${remote.wrappedSymbol} is minted to you on ${remote.name}, 1:1.`,
+      body: hasDepositFee(route)
+        ? `${remote.wrappedSymbol} is minted to you on ${remote.name}: the amount you locked minus the bridge fee.`
+        : `An equal amount of ${remote.wrappedSymbol} is minted to you on ${remote.name}, 1:1.`,
     },
   ];
 

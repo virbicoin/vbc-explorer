@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react';
 import { useBridge } from './BridgeProvider';
+import { hasDepositFee } from '../lib/config';
 import { BridgeContent } from './BridgeContent';
 import { BridgeStats } from './BridgeStats';
 import { BridgeInfo } from './BridgeInfo';
@@ -24,9 +25,11 @@ export function BridgeShell() {
   const title = multi
     ? `${source.name} Bridge`
     : `${asset.symbol} ⇄ ${remote.wrappedSymbol} Bridge`;
+  // "gas only" holds while no route charges a bridge fee on deposits
+  const cost = routes.some(hasDepositFee) ? 'backed 1:1.' : 'backed 1:1, gas only.';
   const subtitle = multi
-    ? `Bridge ${source.name} assets to other chains — backed 1:1, gas only.`
-    : `Move ${asset.symbol} between ${source.name} and ${remote.name} — backed 1:1, gas only.`;
+    ? `Bridge ${source.name} assets to other chains — ${cost}`
+    : `Move ${asset.symbol} between ${source.name} and ${remote.name} — ${cost}`;
 
   return (
     <div className="min-h-screen bg-gray-900">

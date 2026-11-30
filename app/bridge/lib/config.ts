@@ -1,4 +1,4 @@
-import { defineChain, parseAbi, type Chain } from 'viem';
+import { defineChain, parseAbi, parseUnits, type Chain } from 'viem';
 import { ERC20ABI } from '@/abi/TokenFactoryABI';
 
 // Contract ABIs are interfaces (not coin/token-specific), so they live in code.
@@ -93,6 +93,17 @@ export interface BridgeRemote {
   swap?: RemoteSwap;
 }
 
+/**
+ * The terms the bridge's relayer applies to a deposit mined at `fromBlock` or later (source-chain
+ * block): it relays no deposit below `min` and delivers the amount minus `fee`. Amounts are in
+ * the asset's smallest unit.
+ */
+export interface DepositTerms {
+  fromBlock: number;
+  min: bigint;
+  fee: bigint;
+}
+
 /** One bridgeable asset -> remote-chain pairing. */
 export interface BridgeRoute {
   id: string;
@@ -102,6 +113,8 @@ export interface BridgeRoute {
   remote: BridgeRemote;
   /** Optional single-tx auto-conversion (lock here, receive swap.outputs remotely). */
   autoSwap?: { lockAndSwap: `0x${string}` };
+  /** The relayer's minimum and fee for deposits, oldest rule first (empty: none). */
+  depositTerms: DepositTerms[];
 }
 
 export interface BridgeConfig {
@@ -143,6 +156,46 @@ interface RawRoute {
   vault?: string;
   remote?: RawRemote;
   autoSwap?: { lockAndSwap?: string };
+  depositTerms?: Array<{ fromBlock?: number; min?: string; fee?: string }>;
+}
+
+/** `route.depositTerms` of config.json (decimal amounts) as wei, oldest rule first. Entries that cannot be read are left out. */
+export function normalizeDepositTerms(
+  raw: RawRoute['depositTerms'],
+  decimals: number
+): DepositTerms[] {
+  if (!Array.isArray(raw)) return [];
+  const terms: DepositTerms[] = [];
+  for (const entry of raw) {
+    if (!Number.isSafeInteger(entry?.fromBlock) || (entry.fromBlock as number) < 0) continue;
+    try {
+      terms.push({
+        fromBlock: entry.fromBlock as number,
+        min: parseUnits(String(entry.min ?? '0'), decimals),
+        fee: parseUnits(String(entry.fee ?? '0'), decimals),
+      });
+    } catch {
+      // not a decimal amount
+    }
+  }
+  return terms.sort((a, b) => a.fromBlock - b.fromBlock);
+}
+
+/** Whether deposits on this route pay a bridge fee under its newest rule (decides the wording of the page). */
+export const hasDepositFee = (route: BridgeRoute): boolean =>
+  (route.depositTerms.at(-1)?.fee ?? 0n) > 0n;
+
+/** The minimum and fee of a deposit mined in `blockNumber`: the last rule that has started (none: zero). */
+export function depositTermsAt(
+  terms: DepositTerms[],
+  blockNumber: number
+): { min: bigint; fee: bigint } {
+  let current = { min: 0n, fee: 0n };
+  for (const rule of terms) {
+    if (rule.fromBlock > blockNumber) break;
+    current = { min: rule.min, fee: rule.fee };
+  }
+  return current;
 }
 
 function normalizeSwap(r?: RawSwap): RemoteSwap | undefined {
@@ -185,6 +238,7 @@ function normalizeRoute(r: RawRoute, source: BridgeSource, index: number): Bridg
   const kind = r.asset?.kind === 'erc20' ? 'erc20' : 'native';
   const symbol = r.asset?.symbol || (kind === 'native' ? source.nativeSymbol : 'TOKEN');
   const remote = normalizeRemote(r.remote);
+  const decimals = typeof r.asset?.decimals === 'number' ? r.asset.decimals : 18;
   return {
     id: r.id || `${symbol}-${remote.chainId}`.toLowerCase() || `route-${index}`,
     label: r.label || `${symbol} → ${remote.wrappedSymbol} (${remote.name})`,
@@ -192,13 +246,14 @@ function normalizeRoute(r: RawRoute, source: BridgeSource, index: number): Bridg
       kind,
       symbol,
       token: r.asset?.token as `0x${string}` | undefined,
-      decimals: typeof r.asset?.decimals === 'number' ? r.asset.decimals : 18,
+      decimals,
     },
     vault: r.vault as `0x${string}`,
     remote,
     autoSwap: r.autoSwap?.lockAndSwap
       ? { lockAndSwap: r.autoSwap.lockAndSwap as `0x${string}` }
       : undefined,
+    depositTerms: normalizeDepositTerms(r.depositTerms, decimals),
   };
 }
 

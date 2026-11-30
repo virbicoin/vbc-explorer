@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   useAccount,
   useBalance,
+  useBlockNumber,
   useBytecode,
   useConnect,
   useReadContract,
@@ -12,7 +13,14 @@ import {
   useWriteContract,
 } from 'wagmi';
 import { formatUnits, isAddress, parseUnits, zeroAddress, type Address } from 'viem';
-import { BRIDGE_ABI, ERC20_ABI, LOCKSWAP_ABI, ROUTER_ABI, VAULT_ABI } from '../lib/config';
+import {
+  BRIDGE_ABI,
+  ERC20_ABI,
+  LOCKSWAP_ABI,
+  ROUTER_ABI,
+  VAULT_ABI,
+  depositTermsAt,
+} from '../lib/config';
 import { useBridge } from './BridgeProvider';
 
 type Direction = 'deposit' | 'withdraw'; // deposit: source->remote, withdraw: remote->source
@@ -128,6 +136,26 @@ export function BridgeContent() {
     }
   }, [amount, decimals]);
 
+  // ---- The relayer's terms for a deposit: a minimum and a fee (config: route.depositTerms) ----
+  // A deposit sent now is mined in a later block, so the rule of the next block applies. Until
+  // the height is known, the newest rule is the best guess.
+  const { data: sourceBlock } = useBlockNumber({
+    chainId: source.chainId,
+    query: { enabled: route.depositTerms.length > 0, refetchInterval: 15000 },
+  });
+  const terms =
+    direction === 'deposit'
+      ? depositTermsAt(
+          route.depositTerms,
+          sourceBlock === undefined ? Number.MAX_SAFE_INTEGER : Number(sourceBlock) + 1
+        )
+      : { min: 0n, fee: 0n };
+  const belowMinimum = amountWei > 0n && amountWei < terms.min;
+  // what reaches the remote chain: the amount minus the fee, and nothing below the minimum
+  const receivedWei = !belowMinimum && amountWei > terms.fee ? amountWei - terms.fee : 0n;
+  const termAmount = (value: bigint) =>
+    `${Number(formatUnits(value, decimals)).toLocaleString(undefined, { maximumFractionDigits: 6 })} ${asset.symbol}`;
+
   // ---- Auto-conversion quote (deposit with receiveAs != wrapped) -----------
   const autoPath = useMemo<Address[]>(() => {
     if (!autoOutput || !remote.swap) return [];
@@ -144,10 +172,11 @@ export function BridgeContent() {
     address: remote.swap?.router ?? zeroAddress,
     abi: ROUTER_ABI,
     functionName: 'getAmountsOut',
-    args: [amountWei, autoPath],
+    // the executor swaps what it was minted: the amount minus the bridge fee
+    args: [receivedWei, autoPath],
     chainId: remote.chainId,
     query: {
-      enabled: !!autoOutput && amountWei > 0n && autoPath.length > 1,
+      enabled: !!autoOutput && receivedWei > 0n && autoPath.length > 1,
       refetchInterval: 10000,
     },
   });
@@ -390,6 +419,13 @@ export function BridgeContent() {
               MAX
             </button>
           </div>
+          {(terms.min > 0n || terms.fee > 0n) && (
+            <div className="text-xs text-gray-500 mt-2">
+              {terms.min > 0n && `Minimum ${termAmount(terms.min)}`}
+              {terms.min > 0n && terms.fee > 0n && ' · '}
+              {terms.fee > 0n && `Bridge fee ${termAmount(terms.fee)}`}
+            </div>
+          )}
         </div>
 
         <div className="flex justify-center my-2">
@@ -425,8 +461,18 @@ export function BridgeContent() {
             </>
           ) : (
             <>
-              <div className="text-3xl font-bold text-gray-300">{amount || '0.0'}</div>
-              <div className="text-xs text-gray-500 mt-1">1:1 (gas only)</div>
+              <div className="text-3xl font-bold text-gray-300">
+                {terms.fee > 0n || belowMinimum
+                  ? receivedWei > 0n
+                    ? formatUnits(receivedWei, decimals)
+                    : '0.0'
+                  : amount || '0.0'}
+              </div>
+              <div className="text-xs text-gray-500 mt-1">
+                {terms.fee > 0n
+                  ? `1:1 minus the bridge fee of ${termAmount(terms.fee)}`
+                  : '1:1 (gas only)'}
+              </div>
             </>
           )}
         </div>
@@ -496,6 +542,7 @@ export function BridgeContent() {
                 busy ||
                 amountWei === 0n ||
                 insufficient ||
+                belowMinimum ||
                 !recipientValid ||
                 (!!autoOutput && autoMinOut === null)
               }
@@ -503,13 +550,15 @@ export function BridgeContent() {
             >
               {insufficient
                 ? 'Insufficient balance'
-                : busy
-                  ? isSigning
-                    ? 'Confirm in wallet…'
-                    : 'Processing…'
-                  : autoOutput
-                    ? `Bridge & receive ${autoOutput.symbol}`
-                    : `Bridge to ${destChainName}`}
+                : belowMinimum
+                  ? `Minimum ${termAmount(terms.min)}`
+                  : busy
+                    ? isSigning
+                      ? 'Confirm in wallet…'
+                      : 'Processing…'
+                    : autoOutput
+                      ? `Bridge & receive ${autoOutput.symbol}`
+                      : `Bridge to ${destChainName}`}
             </button>
           )}
         </div>
@@ -553,6 +602,8 @@ export function BridgeContent() {
       <p className="mt-4 text-xs text-gray-500 leading-relaxed">
         Arrival on {destChainName} typically takes ~{relayEtaSeconds}s via the relayer. Try a small
         amount first.
+        {terms.min > 0n &&
+          ` A deposit below ${termAmount(terms.min)} is not relayed, also when it is sent to the contract directly.`}
       </p>
     </div>
   );

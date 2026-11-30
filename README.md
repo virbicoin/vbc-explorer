@@ -187,6 +187,7 @@ The explorer includes an optional lock-and-mint bridge that moves the native coi
 - **Withdraw (wrapped → native)** - Approve and burn the wrapped token on the remote chain; the relayer releases the locked native coin back on this chain.
 - **Recipient override** - Send the bridged amount to any address, not just the connected wallet.
 - The wrapped token is always backed 1:1 by the coins locked in the vault.
+- **Minimum and fee (optional)** - When the bridge's relayer applies a minimum deposit and a fee, list them in `route.depositTerms`: the form then shows both, the amount that will arrive (deposit minus fee), and refuses a deposit below the minimum. The terms are the relayer's; the page only displays them.
 
 ### Convert to Other Assets
 
@@ -222,6 +223,9 @@ Set `bridge.enabled: true` and configure the `bridge` section in `config.json`. 
       "asset": { "kind": "native", "symbol": "TOKEN", "decimals": 18 },
       "vault": "0x…",                                  // lock vault on this chain
       "autoSwap": { "lockAndSwap": "0x…" },            // optional: one-tx auto-convert entry
+      "depositTerms": [                                // optional: the relayer's minimum and fee,
+        { "fromBlock": 3450000, "min": "100", "fee": "10" }  // from a block of this chain on
+      ],
       "remote": {
         "chainId": 56, "name": "BNB Smart Chain", "nativeSymbol": "BNB",
         "rpcUrl": "…", "explorer": "…",

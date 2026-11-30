@@ -364,6 +364,14 @@ const priceData = await getNativePrice();
 - 本番 TK04 には 2026-11-30 23:46 に反映済み（r38）。反映前後の 228 個の応答の差は、ロゴの URL（パスや旧ドメインから `explorer.url` 付きの URL へ。ファームと、コイン・ラップドコインなどのトークン詳細には初めて入った）、`/api/config/client` の `tokenIcons` の削除、NFT の供給量だけだった
 - テスト: `tests/api/tokens-list.test.ts`（`configuredTokenIcon` / `tokenLogoUrl` / `getTokenLogos`）、`tests/lib/token-icon.test.ts`。画面は TK01 で、ページごとのアイコン（画像か頭文字か）を headless Chromium で一覧して確かめる。ファームのタブはウォレットがつながらないと出ないので、読み取り専用の代役の `window.ethereum` を入れて開く
 
+### ブリッジ画面の最小額と手数料（2026-12）
+
+ブリッジのリレイヤーが預け入れに最小額と手数料を設ける場合（決めるのはブリッジ側。この画面は表示するだけ）、config.json の `bridge.routes[].depositTerms` に `[{ "fromBlock": <このチェーンのブロック>, "min": "100", "fee": "10" }]` と書く（額は資産の単位の 10 進文字列。無ければ従来どおり）。
+
+- 画面は次のブロックに効くルールを使う（`depositTermsAt()`、`app/bridge/lib/config.ts`）。最小額未満では送信できず、届く額（預けた額 − 手数料）を表示する。自動変換の見積もりと `minOut` も、手数料を引いた額で計算する（リモート側の実行コントラクトに届くのはその額）
+- 値はブリッジ側の設定と同じブロック・同じ額にする。ずれると、画面の表示と実際に届く額が食い違う
+- テスト: `tests/lib/bridge-terms.test.ts`
+
 ### DEX 価格セキュリティ
 - **オンチェーン価格導出**: VBC/USDT ペアはプールのリザーブ比率で価格を計算
 - 外部 API の操作による攻撃を防止

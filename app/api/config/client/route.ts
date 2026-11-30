@@ -35,6 +35,8 @@ interface BridgeRoute {
   remote?: BridgeRemote;
   // Optional single-tx auto-conversion entry contract on this chain.
   autoSwap?: { lockAndSwap?: string };
+  // Optional: the relayer's minimum and fee for deposits, by source-chain block (decimal amounts).
+  depositTerms?: Array<{ fromBlock?: number; min?: string; fee?: string }>;
 }
 interface BridgeCfg {
   enabled?: boolean;

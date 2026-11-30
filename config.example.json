@@ -88,6 +88,7 @@
           "lockAndSwap": "0x0000000000000000000000000000000000000000",
           "_comment": "Optional: lock-and-swap entry contract on this chain. When set (and 'swap' below is configured), the deposit form offers receiving remote assets (e.g. BNB/USDT) directly in one transaction."
         },
+        "depositTerms": [],
         "remote": {
           "chainId": 56,
           "name": "BNB Smart Chain",
@@ -120,7 +121,7 @@
         }
       }
     ],
-    "_comment": "Cross-chain lock-and-mint bridge. 'routes' is a list, so more assets/destinations can be added over time. Per route: 'asset' is what leaves this chain (kind 'native', or 'erc20' with a 'token' address and 'decimals'); it is locked in 'vault' and minted as 'wrappedToken' on the remote chain. Optional 'dexName'/'swapUrl' link the wrapped token to an external DEX; optional 'swap' enables the in-page conversion widget. The legacy single 'vault'+'remote' shape (without 'routes') is still supported."
+    "_comment": "Cross-chain lock-and-mint bridge. 'routes' is a list, so more assets/destinations can be added over time. Per route: 'asset' is what leaves this chain (kind 'native', or 'erc20' with a 'token' address and 'decimals'); it is locked in 'vault' and minted as 'wrappedToken' on the remote chain. Optional 'dexName'/'swapUrl' link the wrapped token to an external DEX; optional 'swap' enables the in-page conversion widget. Optional 'depositTerms' lists the minimum and fee the bridge's relayer applies to deposits, e.g. [{ \"fromBlock\": 3450000, \"min\": \"100\", \"fee\": \"10\" }] (amounts in the asset's units, from that block of this chain on): the form shows them and what will arrive. The legacy single 'vault'+'remote' shape (without 'routes') is still supported."
   },
   "launchpad": {
     "enabled": true,
