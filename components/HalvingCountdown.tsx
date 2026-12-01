@@ -78,7 +78,7 @@ interface HalvingCountdownProps {
   latestBlock?: number;
   /**
    * Seconds per block for the time left (config.json's `network.blockTime`, else measured over the
-   * last 100,000 stored blocks: /api/config/client). Without one no time is shown, only the blocks.
+   * last 200,000 stored blocks: /api/config/client). Without one no time is shown, only the blocks.
    */
   blockTime?: number | null;
   /** config.json `rewards` (from /api/config/client); null or missing = Ethereum's schedule */
@@ -172,7 +172,7 @@ export default function HalvingCountdown({
           </div>
         ) : blocksRemaining !== null && hasBlock && secondsPerBlock !== null ? (
           <CountdownTimer
-            key={latestBlock}
+            key={`${latestBlock}-${secondsPerBlock}`}
             blocksRemaining={blocksRemaining}
             blockTime={secondsPerBlock}
           />

@@ -59,7 +59,7 @@
     "rpcUrl": "http://localhost:8545",
     "wsUrl": "ws://localhost:8546",
     "explorer": "https://explorer.example.com",
-    "_comment": "slug is used for URL-friendly identifiers (e.g., virbicoin for VirBiCoin network). rpcUrl and wsUrl are given to the visitors' browsers: wsUrl is the node's public WebSocket the pages follow for new blocks (wss:// on an https site); leave it empty to make the pages poll. blockTime (seconds per block, for the times shown ahead of a block) is measured over the last 100,000 stored blocks when left out; set it only to override"
+    "_comment": "slug is used for URL-friendly identifiers (e.g., virbicoin for VirBiCoin network). rpcUrl and wsUrl are given to the visitors' browsers: wsUrl is the node's public WebSocket the pages follow for new blocks (wss:// on an https site); leave it empty to make the pages poll. blockTime (seconds per block, for the times shown ahead of a block) is measured over the last 200,000 stored blocks when left out; set it only to override"
   },
   "richlist": {
     "enabled": true

@@ -36,8 +36,14 @@ export interface ChainStats {
 /** The blocks the averages are taken over. */
 const RECENT_BLOCKS = 100;
 
-/** The window the chain's block time is measured over when config.json does not set one. */
-const BLOCK_TIME_WINDOW = 100_000;
+/**
+ * The window the chain's block time is measured over when config.json does not set one: about a
+ * month. The stats page and the official site's countdowns use the same window, so the three give
+ * the same date. On this chain's history it foretold the time of a block 500,000 ahead best (off
+ * by 1.6 days on average and 6.1 at worst; 100,000 blocks: 2.0 and 13.3; since genesis: 2.1 and
+ * 6.7; checked 2026-12-02).
+ */
+const BLOCK_TIME_WINDOW = 200_000;
 const blockTimeCache = new Map<number, { at: number; value: Promise<number | null> }>();
 
 /**

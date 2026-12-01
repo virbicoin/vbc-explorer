@@ -1224,7 +1224,7 @@ Start from `config.example.json`. Sections and keys left out take these defaults
 | `bulkSize`, `startBlock`, `endBlock`, `syncAll` | `100`, `0`, the head, `true` |
 | `sync.confirmations` / `maxReorgDepth` / `bulkConcurrency` / `bulkDelayMs` | `12` / `64` / `8` / `0` |
 | `traces.url` | none (no internal transactions); `traces.concurrency` `4` |
-| `network.blockTime` | measured: seconds per block over the last 100,000 stored blocks (used for the times shown ahead of a block: the reward countdown, the bridge's upcoming terms, the farm APR; none is shown while it is unknown) |
+| `network.blockTime` | measured: seconds per block over the last 200,000 stored blocks (used for the times shown ahead of a block: the reward countdown, the bridge's upcoming terms, the farm APR; none is shown while it is unknown) |
 | `priceUpdateInterval` | `300000` (5 minutes) |
 | `compiler` | cache `~/.cache/vbc-solc`, one compile at a time, queue 5, 60 s, 1024 MB, every release |
 | `database.options` | the pool settings in `lib/config.ts` |
