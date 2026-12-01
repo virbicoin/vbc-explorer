@@ -49,8 +49,8 @@ interface TokenData {
     bytecode: string | null;
   } | null;
   statistics?: {
-    holders: number;
-    transfers: number;
+    holders: number | null;
+    transfers: number | null;
     /** Absent for the native coin. */
     transfers24h?: number;
     age: number | string;
@@ -1202,7 +1202,9 @@ export default function TokenDetailPage({ params }: { params: Promise<{ address:
                 <div className="flex justify-between items-center py-3 border-b border-gray-700">
                   <span className="text-gray-400">Holders</span>
                   <span className="text-white font-medium">
-                    {(tokenData?.statistics?.holders || 0).toLocaleString()} addresses
+                    {tokenData?.statistics?.holders == null
+                      ? '--'
+                      : `${tokenData.statistics.holders.toLocaleString()} addresses`}
                   </span>
                 </div>
 
@@ -1210,7 +1212,9 @@ export default function TokenDetailPage({ params }: { params: Promise<{ address:
                 <div className="flex justify-between items-center py-3 border-b border-gray-700">
                   <span className="text-gray-400">Total Transfers</span>
                   <span className="text-white font-medium">
-                    {(tokenData?.statistics?.transfers || 0).toLocaleString()}
+                    {tokenData?.statistics?.transfers == null
+                      ? '--'
+                      : tokenData.statistics.transfers.toLocaleString()}
                   </span>
                 </div>
 

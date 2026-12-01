@@ -62,8 +62,8 @@ export default function TransactionsPage() {
 
   const [now, setNow] = useState(Date.now());
   const [stats, setStats] = useState({
-    avgBlockTime: '-',
-    totalTransactions: 0,
+    avgBlockTime: null as string | null,
+    totalTransactions: null as number | null,
     lastBlockTimestamp: 0,
     lastBlockTime: 'Unknown',
     avgGasPrice: '0',
@@ -102,8 +102,8 @@ export default function TransactionsPage() {
         if (response.ok) {
           const statsData = await response.json();
           setStats({
-            avgBlockTime: statsData.avgBlockTime || '-',
-            totalTransactions: statsData.totalTransactions || 0,
+            avgBlockTime: statsData.avgBlockTime ?? null,
+            totalTransactions: statsData.totalTransactions ?? null,
             lastBlockTimestamp: statsData.lastBlockTimestamp || 0,
             lastBlockTime: statsData.lastBlockTime || 'Unknown',
             avgGasPrice: statsData.avgGasPrice || '0',
@@ -265,7 +265,7 @@ export default function TransactionsPage() {
   const summaryStats = [
     {
       title: 'Total Transactions',
-      value: stats.totalTransactions.toLocaleString(),
+      value: stats.totalTransactions === null ? '--' : stats.totalTransactions.toLocaleString(),
       sub: 'Total transactions in chain',
       icon: <ChartBarIcon className="w-5 h-5 text-blue-400" />,
       colorClass: 'text-blue-400',

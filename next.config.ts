@@ -72,8 +72,10 @@ const nextConfig: NextConfig = {
 
   // Output size
   compiler: {
-    // Strip console calls from production bundles
-    removeConsole: process.env.NODE_ENV === 'production',
+    // Strip console.log / info / debug from production bundles, but keep errors and warnings:
+    // until 2026-12 every `console.error(...)` in the API routes was removed too, and their
+    // failures reached no log at all
+    removeConsole: process.env.NODE_ENV === 'production' ? { exclude: ['error', 'warn'] } : false,
   },
 
   // Bundle size optimisation

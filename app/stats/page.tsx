@@ -26,15 +26,16 @@ import type { RewardScheduleConfig } from '../../lib/reward-schedule';
 import { initializeCurrency } from '../../lib/bigint-utils';
 import HalvingCountdown from '../../components/HalvingCountdown';
 
+/** The figures of /api/stats; one the server does not have is null (shown as "--"). */
 interface NetworkStats {
-  latestBlock: number;
-  totalTransactions: number;
-  avgBlockTime: string;
-  networkHashrate: string;
-  networkDifficulty: string;
-  activeMiners: number;
-  avgGasPrice: string;
-  avgTransactionFee: string;
+  latestBlock: number | null;
+  totalTransactions: number | null;
+  avgBlockTime: string | null;
+  networkHashrate: string | null;
+  networkDifficulty: string | null;
+  activeMiners: number | null;
+  avgGasPrice: string | null;
+  avgTransactionFee: string | null;
   totalSupply: string;
   circulatingSupply?: string;
   totalAddresses?: number;
@@ -184,14 +185,14 @@ export default function StatsPage() {
     return () => clearInterval(interval);
   }, [selectedPeriod]);
 
-  const formatNumber = (num: number | string | undefined) => {
-    if (num === undefined || num === null) return '0';
+  const formatNumber = (num: number | string | null | undefined) => {
+    if (num === undefined || num === null) return '--';
     const n = typeof num === 'string' ? parseFloat(num) : num;
-    if (isNaN(n)) return '0';
+    if (isNaN(n)) return '--';
     return n.toLocaleString();
   };
 
-  const formatHashrate = (hashrate: string | undefined) => {
+  const formatHashrate = (hashrate: string | null | undefined) => {
     if (!hashrate) return 'N/A';
     return hashrate;
   };
@@ -297,7 +298,7 @@ export default function StatsPage() {
                 <span className="text-gray-400 text-sm">Avg Block Time</span>
               </div>
               <div className="text-2xl font-bold text-yellow-400">
-                {stats?.avgBlockTime || '0'}s
+                {stats?.avgBlockTime ? `${stats.avgBlockTime}s` : '--'}
               </div>
               <div className="text-xs text-gray-400 mt-2">Last 100 blocks</div>
             </div>
@@ -401,8 +402,8 @@ export default function StatsPage() {
             Block Reward Countdown
           </h2>
           <HalvingCountdown
-            latestBlock={stats?.latestBlock}
-            avgBlockTime={stats?.avgBlockTime}
+            latestBlock={stats?.latestBlock ?? undefined}
+            avgBlockTime={stats?.avgBlockTime ?? undefined}
             rewards={rewardsConfig}
             symbol={currencySymbol}
           />
@@ -413,6 +414,9 @@ export default function StatsPage() {
           <h2 className="text-xl font-semibold text-gray-100 mb-4 flex items-center gap-2">
             <FireIcon className="w-6 h-6 text-orange-400" />
             Gas Tracker
+            <span className="text-xs font-normal text-gray-500">
+              gas prices of recent transactions
+            </span>
           </h2>
           <div className="bg-gray-800 rounded-lg border border-gray-700 p-6">
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
@@ -421,28 +425,28 @@ export default function StatsPage() {
                 <div className="text-xl font-bold text-gray-300">
                   {gasStats?.slow || stats?.avgGasPrice || 'N/A'}
                 </div>
-                <div className="text-xs text-gray-500 mt-1">&gt; 10 min</div>
+                <div className="text-xs text-gray-500 mt-1">10th percentile</div>
               </div>
               <div className="text-center p-4 bg-gray-700/50 rounded-lg">
                 <div className="text-gray-400 text-sm mb-2">🚗 Standard</div>
                 <div className="text-xl font-bold text-blue-400">
                   {gasStats?.standard || stats?.avgGasPrice || 'N/A'}
                 </div>
-                <div className="text-xs text-gray-500 mt-1">~ 3 min</div>
+                <div className="text-xs text-gray-500 mt-1">median</div>
               </div>
               <div className="text-center p-4 bg-gray-700/50 rounded-lg">
                 <div className="text-gray-400 text-sm mb-2">🚀 Fast</div>
                 <div className="text-xl font-bold text-green-400">
                   {gasStats?.fast || stats?.avgGasPrice || 'N/A'}
                 </div>
-                <div className="text-xs text-gray-500 mt-1">~ 30 sec</div>
+                <div className="text-xs text-gray-500 mt-1">75th percentile</div>
               </div>
               <div className="text-center p-4 bg-gray-700/50 rounded-lg">
                 <div className="text-gray-400 text-sm mb-2">⚡ Instant</div>
                 <div className="text-xl font-bold text-orange-400">
                   {gasStats?.instant || stats?.avgGasPrice || 'N/A'}
                 </div>
-                <div className="text-xs text-gray-500 mt-1">&lt; 15 sec</div>
+                <div className="text-xs text-gray-500 mt-1">95th percentile</div>
               </div>
             </div>
             {gasStats?.baseFee && (
@@ -451,7 +455,7 @@ export default function StatsPage() {
               </div>
             )}
             <div className="mt-4 text-center text-gray-400 text-sm">
-              Average Transaction Fee:{' '}
+              Average gas price (last 100 transactions):{' '}
               <span className="text-white font-medium">{stats?.avgTransactionFee || 'N/A'}</span>
             </div>
           </div>

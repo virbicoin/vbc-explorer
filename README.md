@@ -1483,7 +1483,6 @@ curl "https://explorer.example.com/api?module=token&action=tokenlist&page=1&offs
 | `tokensupplyhistory` | A token's `totalSupply()` at a block (needs an archive node for old blocks) | `contractaddress`, `blockno` |
 | `ethprice` | Latest stored coin price with Etherscan's field names (`ethusd`, `ethbtc`) | - |
 | `coinprice` | The same price with Blockscout's field names (`coin_usd`, `coin_btc`) | - |
-| `chainsize` | Get chain size statistics | - |
 | `dailytx` | Get daily transaction count | `startdate`, `enddate`, `sort` |
 | `totalfees` | Transaction fees paid on a UTC day, in wei (Blockscout) | `date` (YYYY-MM-DD) |
 
@@ -1494,9 +1493,6 @@ curl "https://explorer.example.com/api?module=stats&action=ethsupply"
 
 # Get token supply
 curl "https://explorer.example.com/api?module=stats&action=tokensupply&contractaddress=0x..."
-
-# Get chain size
-curl "https://explorer.example.com/api?module=stats&action=chainsize"
 
 # Get daily transactions (last 30 days)
 curl "https://explorer.example.com/api?module=stats&action=dailytx&startdate=2025-01-01&enddate=2025-01-31"

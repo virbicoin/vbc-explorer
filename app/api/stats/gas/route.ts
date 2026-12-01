@@ -106,39 +106,36 @@ export async function GET(request: NextRequest) {
     // Get gas unit from config
     const gasUnit = getGasUnitServer();
 
-    // Calculate percentiles
-    let slow = `0 ${gasUnit}`;
-    let standard = `0 ${gasUnit}`;
-    let fast = `0 ${gasUnit}`;
-    let instant = `0 ${gasUnit}`;
+    const formatGasPrice = (wei: bigint): string => {
+      const gwei = Number(wei) / 1e9;
+      if (gwei < 0.01) return `<0.01 ${gasUnit}`;
+      if (gwei < 1) return `${gwei.toFixed(2)} ${gasUnit}`;
+      if (gwei < 100) return `${gwei.toFixed(1)} ${gasUnit}`;
+      return `${Math.round(gwei)} ${gasUnit}`;
+    };
+
+    // The tiers: the 10th, 50th, 75th and 95th percentile of the gas prices paid
+    let slow: string;
+    let standard: string;
+    let fast: string;
+    let instant: string;
 
     if (gasPrices.length > 0) {
-      // Sort gas prices
       gasPrices.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-
-      const getPercentile = (arr: bigint[], percentile: number): bigint => {
-        const index = Math.floor((arr.length - 1) * (percentile / 100));
-        return arr[index];
-      };
-
-      const formatGasPrice = (wei: bigint): string => {
-        const gwei = Number(wei) / 1e9;
-        if (gwei < 0.01) return `<0.01 ${gasUnit}`;
-        if (gwei < 1) return `${gwei.toFixed(2)} ${gasUnit}`;
-        if (gwei < 100) return `${gwei.toFixed(1)} ${gasUnit}`;
-        return `${Math.round(gwei)} ${gasUnit}`;
-      };
-
+      const getPercentile = (arr: bigint[], percentile: number): bigint =>
+        arr[Math.floor((arr.length - 1) * (percentile / 100))];
       slow = formatGasPrice(getPercentile(gasPrices, 10));
       standard = formatGasPrice(getPercentile(gasPrices, 50));
       fast = formatGasPrice(getPercentile(gasPrices, 75));
       instant = formatGasPrice(getPercentile(gasPrices, 95));
     } else {
-      // If still no data, use default minimum gas price
-      slow = `1 ${gasUnit}`;
-      standard = `1 ${gasUnit}`;
-      fast = `1 ${gasUnit}`;
-      instant = `1 ${gasUnit}`;
+      // No transaction to measure: the node's own suggestion (eth_gasPrice) for every tier. Until
+      // 2026-12 this was a fixed 1 gwei whatever the chain.
+      const suggested = await getClient()
+        .request({ method: 'eth_gasPrice' })
+        .then((hex) => BigInt(hex))
+        .catch(() => null);
+      slow = standard = fast = instant = suggested === null ? 'N/A' : formatGasPrice(suggested);
     }
 
     // Get base fee if available (EIP-1559)

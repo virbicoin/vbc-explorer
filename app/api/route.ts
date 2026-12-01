@@ -16,7 +16,8 @@
  * - transaction: gettxinfo, gettxreceiptstatus, getstatus
  * - token: getToken, getTokenHolders, tokeninfo, tokenholderlist, tokenholdercount, tokenlist
  * - stats: ethsupply, ethsupply2, coinsupply, tokensupply, tokensupplyhistory, ethprice,
- *   coinprice, chainsize, dailytx, dailytxncount, totalfees
+ *   coinprice, dailytx, dailytxncount, totalfees (no chainsize: the size of a node's database is
+ *   not readable over JSON-RPC, and until 2026-12 this answered 500 bytes a block + 300 a tx)
  * - gastracker: gasoracle, gasestimate
  * - contract: getabi, getsourcecode, getcontractcreation, listcontracts, checkverifystatus,
  *   checkproxyverification; POST verifysourcecode, verifyproxycontract
@@ -71,7 +72,6 @@ import {
   getEthSupply2,
   getTokenSupply,
   getEthPrice,
-  getChainSize,
   getDailyTx,
   getTotalFees,
   getTokenList,
@@ -238,7 +238,6 @@ const ACTIONS: Record<string, Record<string, Action>> = {
     ethsupply2: () => getEthSupply2(),
     ethprice: () => getEthPrice('etherscan'),
     coinprice: () => getEthPrice('blockscout'),
-    chainsize: () => getChainSize(),
     dailytx: (p) =>
       getDailyTx(p.optional('startdate'), p.optional('enddate'), p.optional('sort') ?? 'asc'),
     dailytxncount: (p) =>

@@ -54,8 +54,8 @@ export default function BlocksPage() {
   const [totalBlocks, setTotalBlocks] = useState(0);
   const [now, setNow] = useState(Date.now());
   const [stats, setStats] = useState({
-    avgBlockTime: '-',
-    totalTransactions: 0,
+    avgBlockTime: null as string | null,
+    totalTransactions: null as number | null,
     lastBlockTimestamp: 0,
     lastBlockTime: 'Unknown',
   });
@@ -83,8 +83,8 @@ export default function BlocksPage() {
         if (response.ok) {
           const statsData = await response.json();
           setStats({
-            avgBlockTime: statsData.avgBlockTime || '-',
-            totalTransactions: statsData.totalTransactions || 0,
+            avgBlockTime: statsData.avgBlockTime ?? null,
+            totalTransactions: statsData.totalTransactions ?? null,
             lastBlockTimestamp: statsData.lastBlockTimestamp || 0,
             lastBlockTime: statsData.lastBlockTime || 'Unknown',
           });
@@ -218,14 +218,14 @@ export default function BlocksPage() {
     },
     {
       title: 'Total Transactions',
-      value: stats.totalTransactions.toLocaleString(),
+      value: stats.totalTransactions === null ? '--' : stats.totalTransactions.toLocaleString(),
       sub: 'Total transactions in chain',
       icon: <ArrowPathIcon className="w-5 h-5 text-blue-400" />,
       colorClass: 'text-blue-400',
     },
     {
       title: 'Average Block Time',
-      value: `${stats.avgBlockTime}s`,
+      value: stats.avgBlockTime === null ? '--' : `${stats.avgBlockTime}s`,
       sub: 'Average time between blocks',
       icon: <ClockIcon className="w-5 h-5 text-yellow-400" />,
       colorClass: 'text-yellow-400',

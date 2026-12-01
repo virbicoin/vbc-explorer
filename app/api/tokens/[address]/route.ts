@@ -182,8 +182,9 @@ async function nativeCoin(holdersPage: Page, transfersPage: Page) {
     },
     contract: null,
     statistics: {
-      holders: stats.activeAddresses || 0,
-      transfers: stats.totalTransactions || 0,
+      // addresses with a balance; null without the richlist
+      holders: stats.activeAddresses,
+      transfers: stats.totalTransactions,
       age: 'N/A',
     },
     holders: [],

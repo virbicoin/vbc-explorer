@@ -24,21 +24,19 @@ interface Config {
   currencySymbol?: string;
 }
 
+/** The figures of /api/stats; one the server does not have is null (shown as "--"). */
 interface StatsData {
-  latestBlock: number;
-  avgBlockTime: string;
-  networkHashrate: string;
-  networkDifficulty: string;
+  latestBlock: number | null;
+  avgBlockTime: string | null;
+  networkHashrate: string | null;
+  networkDifficulty: string | null;
   isConnected: boolean;
-  totalTransactions: number;
-  avgGasPrice?: string;
-  activeMiners?: number;
-  blockReward?: string;
-  lastBlockTimestamp?: number;
-  avgTransactionFee?: string;
-  lastBlockTime?: string;
-  activeAddresses?: number;
-  totalSupply?: string;
+  totalTransactions: number | null;
+  avgGasPrice?: string | null;
+  activeMiners?: number | null;
+  lastBlockTimestamp?: number | null;
+  avgTransactionFee?: string | null;
+  lastBlockTime?: string | null;
 }
 
 interface GasStats {
@@ -457,16 +455,12 @@ export default function Page() {
   const router = useRouter();
   const [searchQuery, setSearchQuery] = useState('');
   const [stats, setStats] = useState<StatsData>({
-    latestBlock: 0,
-    avgBlockTime: '0',
-    networkHashrate: '0',
-    networkDifficulty: '0',
+    latestBlock: null,
+    avgBlockTime: null,
+    networkHashrate: null,
+    networkDifficulty: null,
     isConnected: false,
-    totalTransactions: 0,
-    avgGasPrice: '0',
-    activeMiners: 0,
-    blockReward: '0',
-    lastBlockTimestamp: 0,
+    totalTransactions: null,
   });
   const [blocks, setBlocks] = useState<Block[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -627,7 +621,7 @@ export default function Page() {
         // Merge while excluding latestBlock (prefer the realtime API)
         setStats((prev) => ({
           ...statsData,
-          latestBlock: prev.latestBlock > 0 ? prev.latestBlock : statsData.latestBlock,
+          latestBlock: prev.latestBlock ?? statsData.latestBlock,
         }));
       } catch (error) {
         console.error('Error fetching stats:', error);
@@ -717,14 +711,14 @@ export default function Page() {
             <>
               <SummaryCard
                 title="Latest Block"
-                value={stats.latestBlock.toLocaleString()}
+                value={stats.latestBlock === null ? '--' : stats.latestBlock.toLocaleString()}
                 sub="Live updates"
                 icon={<CubeIcon className="w-8 h-8 text-green-400" />}
                 isLive={stats.isConnected}
               />
               <SummaryCard
                 title="Average Block Time"
-                value={`${stats.avgBlockTime}s`}
+                value={stats.avgBlockTime === null ? '--' : `${stats.avgBlockTime}s`}
                 sub="Last 100 blocks"
                 icon={<ClockIcon className="w-8 h-8 text-yellow-400" />}
               />
@@ -762,6 +756,7 @@ export default function Page() {
               <div className="flex items-center gap-2">
                 <FireIcon className="w-6 h-6 text-orange-400" />
                 <h3 className="text-xl font-semibold text-gray-100">Gas Tracker</h3>
+                <span className="text-xs text-gray-500">gas prices of recent transactions</span>
               </div>
               <Link
                 href="/stats"
@@ -776,28 +771,28 @@ export default function Page() {
                 <div className="text-xl font-bold text-gray-300">
                   {gasStats?.slow || stats.avgGasPrice || 'N/A'}
                 </div>
-                <div className="text-xs text-gray-500 mt-1">&gt; 10 min</div>
+                <div className="text-xs text-gray-500 mt-1">10th percentile</div>
               </div>
               <div className="text-center p-4 bg-gray-700/50 rounded-lg">
                 <div className="text-gray-400 text-sm mb-2">🚗 Standard</div>
                 <div className="text-xl font-bold text-blue-400">
                   {gasStats?.standard || stats.avgGasPrice || 'N/A'}
                 </div>
-                <div className="text-xs text-gray-500 mt-1">~ 3 min</div>
+                <div className="text-xs text-gray-500 mt-1">median</div>
               </div>
               <div className="text-center p-4 bg-gray-700/50 rounded-lg">
                 <div className="text-gray-400 text-sm mb-2">🚀 Fast</div>
                 <div className="text-xl font-bold text-green-400">
                   {gasStats?.fast || stats.avgGasPrice || 'N/A'}
                 </div>
-                <div className="text-xs text-gray-500 mt-1">~ 30 sec</div>
+                <div className="text-xs text-gray-500 mt-1">75th percentile</div>
               </div>
               <div className="text-center p-4 bg-gray-700/50 rounded-lg">
                 <div className="text-gray-400 text-sm mb-2">⚡ Instant</div>
                 <div className="text-xl font-bold text-orange-400">
                   {gasStats?.instant || stats.avgGasPrice || 'N/A'}
                 </div>
-                <div className="text-xs text-gray-500 mt-1">&lt; 15 sec</div>
+                <div className="text-xs text-gray-500 mt-1">95th percentile</div>
               </div>
             </div>
           </div>
@@ -816,7 +811,9 @@ export default function Page() {
             <>
               <SummaryCard
                 title="Total Transactions"
-                value={stats.totalTransactions.toLocaleString()}
+                value={
+                  stats.totalTransactions === null ? '--' : stats.totalTransactions.toLocaleString()
+                }
                 sub="All time"
                 icon={<ArrowPathIcon className="w-8 h-8 text-blue-400" />}
               />
@@ -828,13 +825,13 @@ export default function Page() {
               />
               <SummaryCard
                 title="Active Miners"
-                value={(stats.activeMiners || 0).toString()}
+                value={stats.activeMiners == null ? '--' : stats.activeMiners.toString()}
                 sub="Last 100 blocks"
                 icon={<UserGroupIcon className="w-8 h-8 text-cyan-400" />}
               />
               <SummaryCard
-                title="Avg Transaction Fee"
-                value={stats.avgTransactionFee || '0 Gwei'}
+                title="Avg Gas Price"
+                value={stats.avgTransactionFee ?? '--'}
                 sub="Average gas price for transactions"
                 icon={<ChartBarIcon className="w-8 h-8 text-rose-400" />}
               />

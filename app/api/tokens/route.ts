@@ -109,7 +109,8 @@ export async function GET(request: NextRequest) {
     name: config.currency?.name || 'Ether',
     symbol: config.currency?.symbol || 'ETH',
     type: 'Native',
-    holders: stats.activeAddresses || 0,
+    // addresses with a balance of the coin; null without the richlist (no balances are kept)
+    holders: stats.activeAddresses,
     supply: stats.totalSupply === null ? 'N/A' : String(stats.totalSupply),
     logoUrl: tokenLogoUrl(null, null, config),
   };

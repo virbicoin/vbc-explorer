@@ -1,302 +1,155 @@
-import { connectDB as connectDBFromModels } from '../models/index';
+/**
+ * The chain figures of the home page, /stats and the coin's row of the token APIs. Every figure
+ * comes from the stored blocks, transactions and accounts; one the database cannot give is null
+ * (the pages show "--"). Until 2026-12 the average block time fell back to 13 s, the hashrate,
+ * gas price and counts to 0, the coin's holders were every account the richlist had seen (also
+ * those with no balance), and without the richlist every transaction was read into memory to
+ * count addresses.
+ */
+import { connectDB } from '../models/index';
 import { countAll } from './db/count';
 import { requireDb } from './db/get-db';
 import { calculateTotalSupply } from './supply';
 
-// Use the connectDB function from models/index.ts
-async function connectDB() {
-  await connectDBFromModels();
+export interface ChainStats {
+  latestBlock: number | null;
+  /** Seconds per block over the last 100 stored blocks, two decimals. */
+  avgBlockTime: string | null;
+  /** Head difficulty / average block time, with a unit (H/s … TH/s). */
+  networkHashrate: string | null;
+  /** The head's difficulty, with a unit (H … TH). */
+  networkDifficulty: string | null;
+  totalTransactions: number | null;
+  /** Addresses holding some of the coin (the richlist's accounts with a balance); null without the richlist. */
+  activeAddresses: number | null;
+  totalSupply: number | null;
+  /** Average gas price of the last 100 transactions, in whole gas units (gwei). */
+  avgTransactionFee: string | null;
+  /** Distinct miners of the last 100 stored blocks. */
+  activeMiners: number | null;
+  lastBlockTime: string | null;
+  lastBlockTimestamp: number | null;
+  isConnected: boolean;
 }
 
-// Cache configuration
-interface CacheEntry<T = unknown> {
-  data: T;
-  timestamp: number;
-  expiry: number;
-}
+/** The blocks the averages are taken over. */
+const RECENT_BLOCKS = 100;
+const CACHE_MS = 60_000;
 
-const statsCache = new Map<string, CacheEntry>();
-const CACHE_DURATION = 300000; // 5 minutes cache for t4g.small instances
+let cache: { at: number; value: Promise<ChainStats> } | null = null;
 
-// Helper function to get cached data or execute callback
-async function getCachedData<T>(
-  key: string,
-  callback: () => Promise<T>,
-  customTTL?: number
-): Promise<T> {
-  const now = Date.now();
-  const cached = statsCache.get(key);
+const withUnit = (value: number, unit: string): string => {
+  if (value > 1e12) return `${(value / 1e12).toFixed(2)} T${unit}`;
+  if (value > 1e9) return `${(value / 1e9).toFixed(2)} G${unit}`;
+  if (value > 1e6) return `${(value / 1e6).toFixed(2)} M${unit}`;
+  if (value > 1e3) return `${(value / 1e3).toFixed(2)} K${unit}`;
+  return `${value.toFixed(2)} ${unit}`;
+};
 
-  if (cached && now < cached.expiry) {
-    return cached.data as T;
-  }
+const ago = (timestamp: number): string => {
+  const minutes = Math.floor((Date.now() - timestamp * 1000) / 60_000);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+  if (days > 0) return `${days}d ago`;
+  if (hours > 0) return `${hours}h ago`;
+  return `${minutes}m ago`;
+};
 
-  const data = await callback();
-  statsCache.set(key, {
-    data,
-    timestamp: now,
-    expiry: now + (customTTL || CACHE_DURATION),
-  });
-
-  return data;
-}
-
-export async function getChainStats() {
+/** A part that fails gives null; the other figures are still answered. */
+async function orNull<T>(work: () => Promise<T>, what: string): Promise<T | null> {
   try {
-    await connectDB();
+    return await work();
   } catch (error) {
-    console.error('Error connecting to database:', error);
-    throw new Error('Database connection failed', { cause: error });
+    console.error(`[Stats] ${what} not read:`, error);
+    return null;
   }
+}
 
+async function readChainStats(): Promise<ChainStats> {
+  await connectDB();
   const db = requireDb();
 
-  // Get latest block information with caching
-  const { latestBlockDoc, latestBlock } = await getCachedData(
-    'latestBlock',
-    async () => {
-      try {
-        const blockDoc = await db
-          .collection('Block')
-          .findOne({}, { sort: { number: -1 }, maxTimeMS: 30000 });
-        const blockNum = blockDoc ? blockDoc.number : 0;
-        console.log('[Stats] Latest block found:', blockNum);
-        return { latestBlockDoc: blockDoc, latestBlock: blockNum };
-      } catch (error) {
-        console.error('[Stats] Error getting latest block:', error);
-        return { latestBlockDoc: null, latestBlock: 0 };
-      }
-    },
-    300000
-  ); // 5 minute cache for latest block (for t4g.small)
-
-  // Calculate average block time from last 100 blocks with caching
-  const avgBlockTime = await getCachedData(
-    'avgBlockTime',
-    async () => {
-      try {
-        const recentBlocks = await db
+  const [blocks, gasPrices, holders, totalTransactions, totalSupply] = await Promise.all([
+    orNull(
+      () =>
+        db
           .collection('Block')
           .find({})
           .sort({ number: -1 })
+          .limit(RECENT_BLOCKS)
+          .project({ number: 1, timestamp: 1, miner: 1, difficulty: 1 })
+          .maxTimeMS(30_000)
+          .toArray(),
+      'recent blocks'
+    ),
+    orNull(
+      () =>
+        db
+          .collection('Transaction')
+          .find({ gasPrice: { $exists: true, $ne: null } })
+          .sort({ blockNumber: -1 })
           .limit(100)
-          .project({ timestamp: 1, number: 1, blockTime: 1 })
-          .maxTimeMS(30000)
-          .toArray();
+          .project({ gasPrice: 1 })
+          .maxTimeMS(30_000)
+          .toArray(),
+      'recent gas prices'
+    ),
+    orNull(async () => {
+      // the richlist's accounts, which include addresses whose balance is 0
+      const accounts = db.collection('Account');
+      if ((await countAll(accounts)) === 0) return null;
+      return accounts.countDocuments({ balance: { $nin: ['0', null] } }, { maxTimeMS: 30_000 });
+    }, 'coin holders'),
+    orNull(() => db.collection('Transaction').estimatedDocumentCount(), 'transaction count'),
+    orNull(() => calculateTotalSupply(), 'total supply'),
+  ]);
 
-        if (recentBlocks && recentBlocks.length >= 2) {
-          // Method 1: Use stored blockTime if available
-          const blocksWithTime = recentBlocks.filter((b) => b.blockTime && b.blockTime > 0);
-          if (blocksWithTime.length > 0) {
-            const avgTime =
-              blocksWithTime.reduce((sum, block) => sum + block.blockTime, 0) /
-              blocksWithTime.length;
-            return avgTime.toFixed(2);
-          } else {
-            // Method 2: Calculate from timestamps
-            let totalTimeDiff = 0;
-            let validPairs = 0;
+  const head = blocks?.[0];
+  const oldest = blocks?.[blocks.length - 1];
+  const span =
+    head && oldest && Number(head.number) > Number(oldest.number)
+      ? (Number(head.timestamp) - Number(oldest.timestamp)) /
+        (Number(head.number) - Number(oldest.number))
+      : null;
+  const avgBlockTime = span !== null && span > 0 ? span : null;
+  const difficulty = head?.difficulty !== undefined ? Number(head.difficulty) : NaN;
 
-            for (let i = 0; i < recentBlocks.length - 1; i++) {
-              const current = recentBlocks[i];
-              const next = recentBlocks[i + 1];
-
-              if (current.timestamp && next.timestamp) {
-                const timeDiff = current.timestamp - next.timestamp;
-                if (timeDiff > 0 && timeDiff < 300) {
-                  // Reasonable block time (< 5 minutes)
-                  totalTimeDiff += timeDiff;
-                  validPairs++;
-                }
-              }
-            }
-
-            if (validPairs > 0) {
-              return (totalTimeDiff / validPairs).toFixed(2);
-            }
-          }
-        }
-        return '13.00';
-      } catch (error) {
-        console.error('Error calculating average block time:', error);
-        return '13.00';
-      }
-    },
-    300000
-  ); // 5 minute cache for block time (for t4g.small)
-
-  // Get network difficulty from latest block
-  let networkDifficulty = 'N/A';
-  if (latestBlockDoc && latestBlockDoc.difficulty) {
-    try {
-      const difficultyNum = parseInt(latestBlockDoc.difficulty);
-      if (!isNaN(difficultyNum)) {
-        // Format difficulty in a readable way
-        if (difficultyNum > 1e12) {
-          networkDifficulty = (difficultyNum / 1e12).toFixed(2) + ' TH';
-        } else if (difficultyNum > 1e9) {
-          networkDifficulty = (difficultyNum / 1e9).toFixed(2) + ' GH';
-        } else if (difficultyNum > 1e6) {
-          networkDifficulty = (difficultyNum / 1e6).toFixed(2) + ' MH';
-        } else if (difficultyNum > 1e3) {
-          networkDifficulty = (difficultyNum / 1e3).toFixed(2) + ' KH';
-        } else {
-          networkDifficulty = difficultyNum.toString();
-        }
-      }
-    } catch (error) {
-      console.error('Error formatting network difficulty:', error);
-    }
-  }
-
-  // Calculate network hashrate (approximate)
-  let networkHashrate = '0';
-  if (latestBlockDoc && latestBlockDoc.difficulty && avgBlockTime) {
-    try {
-      const difficulty = parseInt(latestBlockDoc.difficulty);
-      const blockTimeSeconds = parseFloat(avgBlockTime);
-
-      if (!isNaN(difficulty) && !isNaN(blockTimeSeconds) && blockTimeSeconds > 0) {
-        // Simplified hashrate calculation: difficulty / block_time
-        const hashrate = difficulty / blockTimeSeconds;
-
-        if (hashrate > 1e12) {
-          networkHashrate = (hashrate / 1e12).toFixed(2) + ' TH/s';
-        } else if (hashrate > 1e9) {
-          networkHashrate = (hashrate / 1e9).toFixed(2) + ' GH/s';
-        } else if (hashrate > 1e6) {
-          networkHashrate = (hashrate / 1e6).toFixed(2) + ' MH/s';
-        } else if (hashrate > 1e3) {
-          networkHashrate = (hashrate / 1e3).toFixed(2) + ' KH/s';
-        } else {
-          networkHashrate = hashrate.toFixed(2) + ' H/s';
-        }
-      }
-    } catch (error) {
-      console.error('Error calculating network hashrate:', error);
-    }
-  }
-
-  // Calculate average gas price (excluding mining rewards)
-  let avgTransactionFee = '0';
-  try {
-    const recentTxs = await db
-      ?.collection('Transaction')
-      .find({
-        gasPrice: { $exists: true, $ne: null },
-        from: { $ne: '0x0000000000000000000000000000000000000000' }, // Exclude mining rewards
-      })
-      .sort({ blockNumber: -1 })
-      .limit(100)
-      .project({ gasPrice: 1 })
-      .toArray();
-
-    if (recentTxs && recentTxs.length > 0) {
-      let totalGasPrice = 0;
-      let validTxs = 0;
-
-      recentTxs.forEach((tx) => {
-        if (tx.gasPrice) {
-          try {
-            const gasPrice = parseInt(tx.gasPrice);
-            if (!isNaN(gasPrice) && gasPrice > 0) {
-              totalGasPrice += gasPrice;
-              validTxs++;
-            }
-          } catch {
-            // Skip invalid transactions
-          }
-        }
-      });
-
-      if (validTxs > 0) {
-        const avgGasPriceWei = totalGasPrice / validTxs;
-        const avgGasPriceGasUnit = avgGasPriceWei / 1e9;
-        avgTransactionFee = Math.floor(avgGasPriceGasUnit).toString();
-      }
-    }
-  } catch (error) {
-    console.error('Error calculating average gas price:', error);
-  }
-
-  // Get actual wallet count by counting unique addresses
-  let activeAddresses: number;
-  try {
-    // First try to get from accounts collection
-    activeAddresses = db ? await countAll(db.collection('Account')) : 0;
-
-    // If accounts collection is empty, calculate from transactions
-    if (activeAddresses === 0) {
-      const transactions = await db
-        ?.collection('Transaction')
-        .find({}, { projection: { from: 1, to: 1 } })
-        .toArray();
-      const uniqueAddresses = new Set();
-
-      if (transactions) {
-        transactions.forEach((tx) => {
-          const from = (tx as { from?: string }).from;
-          const to = (tx as { to?: string }).to;
-          if (from) uniqueAddresses.add(from.toLowerCase());
-          if (to) uniqueAddresses.add(to.toLowerCase());
-        });
-      }
-
-      activeAddresses = uniqueAddresses.size;
-    }
-  } catch (error) {
-    console.error('Error calculating active addresses:', error);
-    activeAddresses = 0; // Fallback to 0 if calculation fails
-  }
-
-  // Issued supply (pre-mine + block and uncle rewards, config.json supply / rewards); null if the
-  // node or the database cannot answer
-  const totalSupply = await calculateTotalSupply().catch(() => null);
-  const totalTransactions = await getCachedData(
-    'totalTransactions',
-    async () => {
-      try {
-        const count = await db.collection('Transaction').estimatedDocumentCount();
-        console.log('[Stats] Total transactions found:', count);
-        return count;
-      } catch (error) {
-        console.error('[Stats] Error getting total transactions:', error);
-        return 0;
-      }
-    },
-    120000
-  ); // 2 minute cache for transaction count
-
-  // Calculate time since last block
-  let lastBlockTime = 'Unknown';
-  if (latestBlockDoc && latestBlockDoc.timestamp) {
-    const blockTimestamp = latestBlockDoc.timestamp * 1000; // Convert to milliseconds
-    const now = Date.now();
-    const diffMs = now - blockTimestamp;
-    const diffMinutes = Math.floor(diffMs / (1000 * 60));
-    const diffHours = Math.floor(diffMinutes / 60);
-    const diffDays = Math.floor(diffHours / 24);
-
-    if (diffDays > 0) {
-      lastBlockTime = `${diffDays}d ago`;
-    } else if (diffHours > 0) {
-      lastBlockTime = `${diffHours}h ago`;
-    } else {
-      lastBlockTime = `${diffMinutes}m ago`;
-    }
-  }
+  const prices = (gasPrices ?? [])
+    .map((tx) => Number(tx.gasPrice))
+    .filter((price) => Number.isFinite(price) && price > 0);
+  const avgGasPrice =
+    prices.length > 0 ? prices.reduce((sum, price) => sum + price, 0) / prices.length : null;
 
   return {
-    latestBlock,
-    avgBlockTime,
-    networkHashrate,
-    networkDifficulty,
+    latestBlock: head ? Number(head.number) : null,
+    avgBlockTime: avgBlockTime === null ? null : avgBlockTime.toFixed(2),
+    networkHashrate:
+      avgBlockTime !== null && difficulty > 0 ? withUnit(difficulty / avgBlockTime, 'H/s') : null,
+    networkDifficulty: difficulty > 0 ? withUnit(difficulty, 'H') : null,
     totalTransactions,
-    activeAddresses,
+    activeAddresses: holders,
     totalSupply,
-    avgTransactionFee,
-    lastBlockTime,
-    lastBlockTimestamp: latestBlockDoc?.timestamp || 0,
+    avgTransactionFee: avgGasPrice === null ? null : Math.floor(avgGasPrice / 1e9).toString(),
+    activeMiners:
+      blocks && blocks.length > 0 ? new Set(blocks.map((block) => String(block.miner))).size : null,
+    lastBlockTime: head?.timestamp ? ago(Number(head.timestamp)) : null,
+    lastBlockTimestamp: head?.timestamp ? Number(head.timestamp) : null,
     isConnected: true,
   };
+}
+
+/** Forgets the cached figures (tests). */
+export function clearChainStatsCache(): void {
+  cache = null;
+}
+
+/** The chain figures, read again at most once a minute. */
+export function getChainStats(): Promise<ChainStats> {
+  if (cache && Date.now() - cache.at < CACHE_MS) return cache.value;
+  const value = readChainStats();
+  cache = { at: Date.now(), value };
+  value.catch(() => {
+    if (cache?.value === value) cache = null;
+  });
+  return value;
 }

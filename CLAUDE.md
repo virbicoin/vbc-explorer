@@ -659,6 +659,26 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - **本番 TK04 は 2026-11-30 に実施済み**（承認あり）: 3,248,862 ブロックを 31 分で埋め、不一致 0。無作為の 40 ブロックがノードと一致し、`receiptRoot` のないブロックは 0 件。元に戻すための一覧（先に値があった 3,085 個の高さ）は TK04 の `/home/aoi/backup/r36-receiptroot-had.txt`
 - v2 の `receipts_root` が全ブロックで埋まった。直後の夜のバックアップは Block の差分が大きい
 
+## 修正（2026-12-02）: ホームと統計の値・ガストラッカー・取引のログ
+
+DEX に続いて、DEX 以外で作った値を出していた箇所を直した。
+
+- `lib/stats.ts`（ホーム・`/stats`・トークン一覧のコインの行）: 値がないときの平均ブロック時間は「13.00」、ハッシュレート・平均ガス価格・取引数は「0」だった。コインの保有者数は richlist が見た全アカウント（残高 0 も含む）で、richlist を切った構成では全取引をメモリーに読み込んでアドレスを数えていた
+- `/api/stats`: 起動後の最初の応答は `activeMiners: 0`（あとで裏で計算）、遅いときは全項目 0 を返していた。ホームのカードは「Active Miners: Last 100 blocks」なのに数えていたのは直近 50 ブロック、「Avg Transaction Fee」の中身は平均ガス価格で、値がないと単位まで決め打ちの「0 Gwei」
+- ガストラッカー: 取引がないときは全段階に決め打ちの 1 gwei。画面の各段階の待ち時間（「> 10 min」「~ 3 min」「~ 30 sec」「< 15 sec」）は測った値ではなかった
+- `/api/tx/[hash]` の `logs` は常に `[]`（取引画面のイベントログの欄は一度も出ていなかった）
+- Etherscan 形式の `stats/chainsize` は「1 ブロック 500 バイト + 1 取引 300 バイト」の推定だった（ノードのデータベースの大きさは JSON-RPC で読めない）
+- 本番ビルドで `console.error` / `console.warn` まで消えていた（`removeConsole`）
+
+### 設計ルール（必ず守る）
+- **ホームと統計の値は `getChainStats()`（`lib/stats.ts`）の 1 回の読み取りから**（1 分キャッシュ）。平均ブロック時間は直近 100 ブロックの（先頭の時刻 − 末尾の時刻）÷（ブロック数の差）、ハッシュレートは先頭の難易度 ÷ それ、採掘者数は同じ 100 ブロックの異なる採掘者。分からない値は null（画面は「--」）
+- **コインの保有者数は「残高が 0 でないアカウントの数」**（`Account` は richlist が見たアドレスを残高 0 でも保存する）。richlist を切った構成では null（全取引を読んで数えない）
+- `/api/stats` は形にするだけ（裏で計算して後から埋める作りをやめた）
+- ガストラッカーの段階は、直近の取引のガス価格の 10・50・75・95 パーセンタイル。画面にもそう書く（待ち時間は測っていないので書かない）。取引がないときはノードの `eth_gasPrice`
+- 取引のログは `Log`（索引）から。索引がその取引のブロックに届いていなければ null（「ない」とは言わない）、届いていてログがなければ `[]`
+- `next.config.ts` の `removeConsole` は本番で `{ exclude: ['error', 'warn'] }`（`console.log` は消す）
+- テスト: `tests/api/chain-stats.test.ts`、`tests/api/etherscan-compat.test.ts`（`chainsize` は未知の action）
+
 ## 修正（2026-12-01）: DEX の市場データを 1 か所に
 
 ユーザーの指示（作った値を出さない。「持っていないデータは作らない」）で、DEX の API を見直した。30 本の API が別々に価格・出来高・TVL を計算していて、次のような作った値・壊れた値を出していた（本番で確かめたもの）:
@@ -680,7 +700,7 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - 除外リスト（`blacklist.lpPairs`）のペアは、どの DEX API にも出さない。CMC は `dex.lpTokens` のうち一覧に載るもの（`listedPools()`）
 - 「売り板・買い板」: 基準通貨をプールに売ると得られる値段が bid、買うのにかかる値段が ask（手数料 0.3% 込み）
 - **DB を読む関数は自分で接続する**（`market.ts` は `blockAtOrAfter()` と `contractCreatedAt()` の先頭で `dbConnect()`）。ほかのルートが先に接続していれば動くので、接続を忘れても気づきにくい（TK01 で 10 本が 500、2 本が `{}` を返して見つかった）
-- **ルートの `catch` では `console.error(...)` ではなく `logger.error(...)`。** `next.config.ts` の `removeConsole` が本番ビルドで `console.*(...)` の呼び出しを全部消すので、ルートのエラーはログに何も出ない（`logger` は `console.error` を値として渡すので消えない）。書き換えた DEX のルートは `logger` にした。ほかのルートの `console.error` は残っている
+- **ルートの `catch` では `logger.error(...)` を使う。** 2026-12-01 まで `next.config.ts` の `removeConsole` が本番ビルドで `console.*(...)` の呼び出しを全部消していて、ルートのエラーはログに何も出なかった（`logger` は `console.error` を値として渡すので消えない）。2026-12-02 から `removeConsole` は `console.error` と `console.warn` を残す（「修正（2026-12-02）」）
 - **DEX のコントラクトを読むサーバーのルートは `setServerDexConfig()`（`lib/dex/cache-service.ts`）で設定を渡す。** `setMinimalConfig()` は設定を丸ごと置き換え、全ルートで共有される。2026-12-01 まで `/api/dex/pairs` と `/api/dex/tokens` は通貨を渡しておらず、起動後の最初の DEX のリクエストがどちらかだと、ラップドコインがゼロアドレスで 5 分間キャッシュされ、ペア一覧の向きが逆になり（VBCG/VBC が WVBC/VBCG 0.577 に）、トークン情報のキャッシュに「WVBC」の表示名が残った（r40 で `/api/dex/config` だけ直した不具合の残り）
 - テスト: `tests/api/dex-market.test.ts`（3 プールの小さなチェーン: 取引の当時の価格での評価・期間の値・ローソク足・日ごとの TVL・各 API の形・除外リスト・板の向き）、`tests/api/dex-config.test.ts`（`setServerDexConfig()`）
 

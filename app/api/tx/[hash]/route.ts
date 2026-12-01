@@ -10,6 +10,8 @@ import {
   Transaction,
   Block,
   InternalTransaction,
+  Log,
+  ScanProgress,
   connectDB,
   type IBlock,
   type ITransaction,
@@ -330,6 +332,34 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       reverted: Boolean(doc.reverted),
     }));
 
+    // Event logs from the log index (tools/logs.ts), in order. The index runs a few blocks behind
+    // the head: until it has reached the transaction's block the logs are not known (null), which
+    // is not the same as none (until 2026-12 this was always an empty list)
+    const txHash = String(actualTransaction.hash).toLowerCase();
+    const [logDocs, logScan] = await Promise.all([
+      Log.find({ transactionHash: txHash }).sort({ logIndex: 1 }).lean() as Promise<
+        Array<Record<string, unknown>>
+      >,
+      ScanProgress.findOne({ scanType: 'logs' }).select('lastScannedBlock').lean() as Promise<{
+        lastScannedBlock?: number;
+      } | null>,
+    ]);
+    const logsIndexed =
+      logDocs.length > 0 ||
+      Number(logScan?.lastScannedBlock ?? -1) >= Number(actualTransaction.blockNumber);
+    const logs = logsIndexed
+      ? logDocs.map((doc) => ({
+          address: doc.address,
+          topics: doc.topics,
+          data: doc.data,
+          logIndex: doc.logIndex,
+          transactionIndex: doc.transactionIndex,
+          transactionHash: doc.transactionHash,
+          blockHash: doc.blockHash,
+          blockNumber: doc.blockNumber,
+        }))
+      : null;
+
     // Transform the transaction data for frontend
     const transformedTransaction = {
       ...actualTransaction,
@@ -340,7 +370,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       isContractCreation: !actualTransaction.to,
       inputData: actualTransaction.input || '0x',
       decodedInput,
-      logs: [], // Empty array for now, can be populated later if needed
+      logs,
       internalTransactions,
       // MetaMask compliant type info
       txType: typeInfo.type,

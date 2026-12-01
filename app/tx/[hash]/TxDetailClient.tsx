@@ -76,6 +76,7 @@ interface Transaction {
     signature: string | null;
     params: { name: string; type: string; value: string }[] | null;
   } | null;
+  /** null while the log index has not reached the transaction's block */
   logs: Array<{
     address: string;
     topics: string[];
@@ -85,7 +86,7 @@ interface Transaction {
     transactionHash: string;
     blockHash: string;
     blockNumber: number;
-  }>;
+  }> | null;
   internalTransactions: Array<{
     index?: number;
     traceAddress?: number[];
@@ -899,6 +900,12 @@ export default function TxPage({ params }: { params: Promise<{ hash: string }> }
                         </div>
                       </div>
                     </div>
+                    {log.data && log.data !== '0x' && (
+                      <div className="mt-3 text-sm">
+                        <span className="text-gray-400">Data:</span>
+                        <div className="font-mono text-gray-300 break-all">{log.data}</div>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

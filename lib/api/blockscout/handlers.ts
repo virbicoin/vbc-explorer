@@ -526,28 +526,6 @@ export async function getEthPrice(format: 'etherscan' | 'blockscout' = 'ethersca
   );
 }
 
-// Get chain size (database size approximation)
-export async function getChainSize() {
-  try {
-    await connectDB();
-    // Collection metadata counts (lib/db/count.ts): the estimate is enough for a size approximation
-    const blockCount = await countAll(Block);
-    const txCount = await countAll(Transaction);
-
-    // Estimate size: ~500 bytes per block, ~300 bytes per tx
-    const estimatedSize = blockCount * 500 + txCount * 300;
-
-    return successResponse({
-      blockCount: String(blockCount),
-      transactionCount: String(txCount),
-      chainSizeBytes: String(estimatedSize),
-      chainSizeMB: String((estimatedSize / (1024 * 1024)).toFixed(2)),
-    });
-  } catch (error) {
-    return errorResponse('Error fetching chain size');
-  }
-}
-
 // Get daily transaction count
 export async function getDailyTx(startdate?: string, enddate?: string, sort = 'asc') {
   try {
@@ -628,10 +606,14 @@ export async function getGasOracle() {
         .limit(200)
         .select('gasPrice')
         .lean(),
-      Block.find({}).sort({ number: -1 }).limit(5).select('number gasUsed gasLimit').lean(),
+      Block.find({})
+        .sort({ number: -1 })
+        .limit(5)
+        .select('number gasUsed gasLimit baseFeePerGas')
+        .lean(),
     ])) as [
       Array<{ gasPrice?: string }>,
-      Array<{ number?: number; gasUsed?: number; gasLimit?: number }>,
+      Array<{ number?: number; gasUsed?: number; gasLimit?: number; baseFeePerGas?: string }>,
     ];
 
     let prices = recent
@@ -660,8 +642,9 @@ export async function getGasOracle() {
       SafeGasPrice: gwei(percentile(10)),
       ProposeGasPrice: gwei(percentile(50)),
       FastGasPrice: gwei(percentile(90)),
-      // no base fee on this chain (pre-London)
-      suggestBaseFee: '0',
+      // the latest block's base fee (EIP-1559); "0" on a chain without one. Until 2026-12 this was
+      // "0" whatever the chain
+      suggestBaseFee: blocks[0]?.baseFeePerGas ? gwei(BigInt(blocks[0].baseFeePerGas)) : '0',
       gasUsedRatio: blocks
         .map((block) =>
           block.gasLimit

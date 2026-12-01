@@ -628,6 +628,12 @@ describe('block, stats and gas', () => {
     expect(body.result.gasUsedRatio.split(',')).toHaveLength(5);
   });
 
+  it("gasoracle's base fee is the latest block's on a chain that has one", async () => {
+    await Block.collection.updateOne({ number: HEAD }, { $set: { baseFeePerGas: '7500000000' } });
+    const { body } = await api('module=gastracker&action=gasoracle');
+    expect(body.result.suggestBaseFee).toBe('7.5');
+  });
+
   it('getcontractcreation reports the creator and the creating transaction', async () => {
     const { body } = await api(
       `module=contract&action=getcontractcreation&contractaddresses=${DEPLOYED}`
@@ -791,6 +797,13 @@ describe('error envelope', () => {
       status: '0',
       message: 'Unknown module',
       result: 'Error! Missing Or invalid Module name',
+    });
+    // chainsize answered 500 bytes a block and 300 a transaction: a node's database size is not
+    // readable over JSON-RPC, so the action is not offered
+    expect((await api('module=stats&action=chainsize')).body).toEqual({
+      status: '0',
+      message: 'Unknown action',
+      result: 'Error! Missing Or invalid Action name',
     });
   });
 
