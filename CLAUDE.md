@@ -688,7 +688,7 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 
 - 9ea812b → c8fea5c。スクリプトは TK04 の `/home/aoi/backup/r41-deploy.sh`（前のビルドは `explorer-next-r40-20261201-150151`。この変更は DB に書かないのでダンプは取っていない）。起動から 26 秒で同期が先端に戻り、エラーなし
 - 本番の画面を、ウェブセキュリティを切らないブラウザ（ページから公開 RPC への読み取りは CORS を通る）と、署名しない代役ウォレットで確かめた: 「Verified · MultiSigTimelock」、Read 16・Write 9、未実行の 7〜9 の中身と「Tried now, this call succeeds.」。owner 3 のアドレスでの `confirmTransaction(7)` は、ウォレットにその 1 件だけを頼む。確認済みの owner 2 のアドレスでは「The call reverted: already confirmed」「… not executable」で、ウォレットには何も頼まない
-- e58c378（ウォレットが断ったとき、ウォレットの言った内容を添える。「An unknown RPC error occurred.」だけでは分からなかった）は push 済みで、TK04 にはまだ入っていない（次の反映で入る）
+- e58c378（ウォレットが断ったとき、ウォレットの言った内容を添える。「An unknown RPC error occurred.」だけでは分からなかった）は、同じ日の r42（16:42、承認あり。c8fea5c → d7b9f82、`r42-deploy.sh`、前のビルドは `explorer-next-r41-20261201-164146`）で入った。r42 にはトークンの走査の修正（「トークンのジョブ」の節の「トークンではないと決めるのは、コントラクトが答えたときだけ」）も入っている。反映後、同期は 27 秒で先端に戻り、走査は今までどおり進んだ（本番の Ovbc は revert を JSON-RPC のエラー -32015 で返すので「答えた」と扱われる）
 - ブリッジのマルチシグをこの画面から使う手順は、vbc-bridge の RUNBOOK §12
 
 ## 修正（2026-12-01）: 外部レビューの 9 件
