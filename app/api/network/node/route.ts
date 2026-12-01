@@ -7,17 +7,18 @@ import { enforceRateLimit } from '@/lib/security/rate-limits';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
+/** What the public RPC node answers; a question it does not answer is null (until 2026-12, 0). */
 interface NodeInfo {
   name: string;
   url: string;
   status: 'online' | 'offline' | 'syncing';
-  latency: number;
-  blockHeight: number;
-  version: string;
-  networkId: number;
-  chainId: number;
-  peerCount: number;
-  isSyncing: boolean;
+  latency: number | null;
+  blockHeight: number | null;
+  version: string | null;
+  networkId: number | null;
+  chainId: number | null;
+  peerCount: number | null;
+  isSyncing: boolean | null;
 }
 
 export async function GET(request: NextRequest) {
@@ -34,42 +35,42 @@ export async function GET(request: NextRequest) {
 
     const startTime = Date.now();
 
-    let version = 'Unknown';
+    let version: string | null = null;
     try {
       version = await ask<string>('web3_clientVersion');
     } catch {
       console.log('Could not get node version');
     }
 
-    let blockHeight = 0;
+    let blockHeight: number | null = null;
     try {
       blockHeight = Number(await node.getBlockNumber());
     } catch {
       console.log('Could not get block height');
     }
 
-    let networkId = 0;
+    let networkId: number | null = null;
     try {
       networkId = Number(await ask<string>('net_version'));
     } catch {
       console.log('Could not get network ID');
     }
 
-    let chainId = 0;
+    let chainId: number | null = null;
     try {
       chainId = await node.getChainId();
     } catch {
       console.log('Could not get chain ID');
     }
 
-    let peerCount = 0;
+    let peerCount: number | null = null;
     try {
       peerCount = Number(await ask<string>('net_peerCount'));
     } catch {
       console.log('Could not get peer count');
     }
 
-    let isSyncing = false;
+    let isSyncing: boolean | null = null;
     try {
       isSyncing = (await ask<unknown>('eth_syncing')) !== false;
     } catch {
@@ -80,7 +81,7 @@ export async function GET(request: NextRequest) {
 
     // Determine status
     let status: 'online' | 'offline' | 'syncing' = 'online';
-    if (blockHeight === 0) {
+    if (blockHeight === null) {
       status = 'offline';
     } else if (isSyncing) {
       status = 'syncing';
@@ -112,13 +113,13 @@ export async function GET(request: NextRequest) {
         name: 'Primary RPC',
         url: getProviderUrl(),
         status: 'offline',
-        latency: 0,
-        blockHeight: 0,
-        version: 'Unknown',
-        networkId: 0,
-        chainId: 0,
-        peerCount: 0,
-        isSyncing: false,
+        latency: null,
+        blockHeight: null,
+        version: null,
+        networkId: null,
+        chainId: null,
+        peerCount: null,
+        isSyncing: null,
         error: 'Failed to fetch node info',
       },
       { status: 500 }

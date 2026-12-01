@@ -44,12 +44,13 @@ interface NetworkStats {
   isConnected: boolean;
 }
 
+/** One UTC day of /api/stats/daily; a figure that was not read is null. */
 interface DailyStats {
   date: string;
-  transactions: number;
-  blocks: number;
-  avgGasPrice: number;
-  activeAddresses: number;
+  transactions: number | null;
+  blocks: number | null;
+  avgGasPrice: number | null;
+  activeAddresses: number | null;
 }
 
 interface GasStats {
@@ -66,17 +67,18 @@ interface ChainInfo {
   rpcUrl: string;
 }
 
+/** /api/network/node; a question the node does not answer is null. */
 interface NodeInfo {
   name: string;
   url: string;
   status: 'online' | 'offline' | 'syncing';
-  latency: number;
-  blockHeight: number;
-  version: string;
-  networkId?: number;
-  chainId?: number;
-  peerCount?: number;
-  isSyncing?: boolean;
+  latency: number | null;
+  blockHeight: number | null;
+  version: string | null;
+  networkId?: number | null;
+  chainId?: number | null;
+  peerCount?: number | null;
+  isSyncing?: boolean | null;
 }
 
 export default function StatsPage() {
@@ -577,14 +579,15 @@ export default function StatsPage() {
                     <h3 className="text-sm font-medium text-gray-400 mb-3">Daily Transactions</h3>
                     <div className="space-y-2 max-h-80 overflow-y-auto pr-2">
                       {dailyStats.map((day, idx) => {
-                        const maxTx = Math.max(...dailyStats.map((d) => d.transactions));
-                        const width = maxTx > 0 ? (day.transactions / maxTx) * 100 : 0;
+                        const maxTx = Math.max(...dailyStats.map((d) => d.transactions ?? 0));
+                        const width = maxTx > 0 ? ((day.transactions ?? 0) / maxTx) * 100 : 0;
                         return (
                           <div key={idx} className="flex items-center gap-2">
                             <span className="text-xs text-gray-500 w-16">
                               {new Date(day.date).toLocaleDateString(undefined, {
                                 month: 'short',
                                 day: 'numeric',
+                                timeZone: 'UTC',
                               })}
                             </span>
                             <div className="flex-1 bg-gray-700 rounded-full h-4">
@@ -594,7 +597,7 @@ export default function StatsPage() {
                               ></div>
                             </div>
                             <span className="text-xs text-gray-400 w-16 text-right">
-                              {day.transactions.toLocaleString()}
+                              {day.transactions === null ? '--' : day.transactions.toLocaleString()}
                             </span>
                           </div>
                         );
@@ -607,14 +610,15 @@ export default function StatsPage() {
                     <h3 className="text-sm font-medium text-gray-400 mb-3">Daily Blocks</h3>
                     <div className="space-y-2 max-h-80 overflow-y-auto pr-2">
                       {dailyStats.map((day, idx) => {
-                        const maxBlocks = Math.max(...dailyStats.map((d) => d.blocks));
-                        const width = maxBlocks > 0 ? (day.blocks / maxBlocks) * 100 : 0;
+                        const maxBlocks = Math.max(...dailyStats.map((d) => d.blocks ?? 0));
+                        const width = maxBlocks > 0 ? ((day.blocks ?? 0) / maxBlocks) * 100 : 0;
                         return (
                           <div key={idx} className="flex items-center gap-2">
                             <span className="text-xs text-gray-500 w-16">
                               {new Date(day.date).toLocaleDateString(undefined, {
                                 month: 'short',
                                 day: 'numeric',
+                                timeZone: 'UTC',
                               })}
                             </span>
                             <div className="flex-1 bg-gray-700 rounded-full h-4">
@@ -624,7 +628,7 @@ export default function StatsPage() {
                               ></div>
                             </div>
                             <span className="text-xs text-gray-400 w-16 text-right">
-                              {day.blocks.toLocaleString()}
+                              {day.blocks === null ? '--' : day.blocks.toLocaleString()}
                             </span>
                           </div>
                         );

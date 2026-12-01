@@ -7,10 +7,11 @@ export const dynamic = 'force-dynamic';
 
 interface DailyStats {
   date: string;
-  transactions: number;
-  blocks: number;
-  avgGasPrice: number;
-  activeAddresses: number;
+  transactions: number | null;
+  blocks: number | null;
+  /** gwei; null on a day without transactions */
+  avgGasPrice: number | null;
+  activeAddresses: number | null;
 }
 
 // Cache for daily stats
@@ -45,13 +46,15 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ stats: [] });
     }
 
+    // UTC days, as the dates are labelled (until 2026-12 the days began at the server's local
+    // midnight, so on a JST server each day was labelled with the day before)
     const stats: DailyStats[] = [];
     const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    today.setUTCHours(0, 0, 0, 0);
 
     for (let i = days - 1; i >= 0; i--) {
       const date = new Date(today);
-      date.setDate(date.getDate() - i);
+      date.setUTCDate(date.getUTCDate() - i);
       const dateStr = date.toISOString().split('T')[0];
 
       const startTimestamp = Math.floor(date.getTime() / 1000);
@@ -87,9 +90,10 @@ export async function GET(request: NextRequest) {
           ])
           .toArray();
 
-        const avgGasPrice = gasPriceAgg[0]?.avgGasPrice
-          ? Math.round(gasPriceAgg[0].avgGasPrice / 1e9)
-          : 0;
+        const avgGasPrice =
+          typeof gasPriceAgg[0]?.avgGasPrice === 'number'
+            ? Math.round(gasPriceAgg[0].avgGasPrice / 1e9)
+            : null;
 
         // Get unique active addresses for the day
         const activeAddressesAgg = await db
@@ -109,9 +113,10 @@ export async function GET(request: NextRequest) {
             },
             {
               $project: {
+                // contract creations have no `to`: not an address
                 uniqueAddresses: {
                   $size: {
-                    $setUnion: ['$fromAddresses', '$toAddresses'],
+                    $setDifference: [{ $setUnion: ['$fromAddresses', '$toAddresses'] }, [null]],
                   },
                 },
               },
@@ -130,12 +135,13 @@ export async function GET(request: NextRequest) {
         });
       } catch (error) {
         console.error(`Error fetching stats for ${dateStr}:`, error);
+        // not read: not known (until 2026-12 the day showed zeros)
         stats.push({
           date: dateStr,
-          transactions: 0,
-          blocks: 0,
-          avgGasPrice: 0,
-          activeAddresses: 0,
+          transactions: null,
+          blocks: null,
+          avgGasPrice: null,
+          activeAddresses: null,
         });
       }
     }

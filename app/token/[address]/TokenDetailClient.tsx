@@ -1222,7 +1222,9 @@ export default function TokenDetailPage({ params }: { params: Promise<{ address:
                 <div className="flex justify-between items-center py-3">
                   <span className="text-gray-400">24h Transfers</span>
                   <span className="text-white font-medium">
-                    {(tokenData?.statistics?.transfers24h || 0).toLocaleString()}
+                    {tokenData?.statistics?.transfers24h == null
+                      ? '--'
+                      : tokenData.statistics.transfers24h.toLocaleString()}
                   </span>
                 </div>
               </div>

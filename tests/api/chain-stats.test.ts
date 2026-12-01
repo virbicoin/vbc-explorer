@@ -28,6 +28,7 @@ import { clearChainStatsCache, getChainStats } from '@/lib/stats';
 import { GET as statsGet } from '@/app/api/stats/route';
 import { GET as gasGet } from '@/app/api/stats/gas/route';
 import { GET as txGet } from '@/app/api/tx/[hash]/route';
+import { GET as dailyGet } from '@/app/api/stats/daily/route';
 
 const pad = (prefix: string, length = 40) => `0x${prefix.padEnd(length, '0')}`;
 const MINER_A = pad('a1');
@@ -205,5 +206,38 @@ describe('the logs of the transaction API', () => {
     const { logs } = await tx();
     expect(logs.map((entry: { logIndex: number }) => entry.logIndex)).toEqual([1, 3]);
     expect(logs[0]).toMatchObject({ address: MINER_B, data: '0x01', topics: [pad('e1', 64)] });
+  });
+});
+
+describe('daily statistics', () => {
+  it('count UTC days; a day without transactions has no gas price', async () => {
+    const today = Math.floor(Date.now() / 1000 / 86_400) * 86_400;
+    await Block.collection.insertMany([
+      { number: 1, hash: pad('d1', 64), timestamp: today - 1800, miner: MINER_A },
+      { number: 2, hash: pad('d2', 64), timestamp: today + 1800, miner: MINER_A },
+    ]);
+    await Transaction.collection.insertMany([
+      // yesterday 23:30 UTC: a contract creation (no `to`)
+      { hash: txHash(1), from: MINER_A, to: null, gasPrice: '4000000000', timestamp: today - 1800 },
+      // today 00:30 UTC
+      {
+        hash: txHash(2),
+        from: MINER_A,
+        to: MINER_B,
+        gasPrice: '2000000000',
+        timestamp: today + 1800,
+      },
+    ]);
+    const { stats } = await (await dailyGet(request('/api/stats/daily?period=7d'))).json();
+    const [dayBefore, yesterday, todayStats] = stats.slice(-3);
+    expect(todayStats).toMatchObject({
+      date: new Date(today * 1000).toISOString().slice(0, 10),
+      transactions: 1,
+      blocks: 1,
+      avgGasPrice: 2,
+      activeAddresses: 2,
+    });
+    expect(yesterday).toMatchObject({ transactions: 1, avgGasPrice: 4, activeAddresses: 1 });
+    expect(dayBefore).toMatchObject({ transactions: 0, blocks: 0, avgGasPrice: null });
   });
 });
