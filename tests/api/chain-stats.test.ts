@@ -2,8 +2,9 @@
  * The chain figures of the home page and /stats (lib/stats.ts, /api/stats), the gas tracker
  * (/api/stats/gas) and the event logs of the transaction API: real figures from the stored data,
  * null where it gives none (until 2026-12 they fell back to 13 s blocks, zero hashrate and gas
- * price, a fixed 1 gwei gas price and an always empty list of logs). mongodb-memory-server; the
- * node is a stand-in.
+ * price, a fixed 1 gwei gas price and an always empty list of logs), and the block time the
+ * client settings give when config.json sets none (it was 12 s; now measured on the stored chain).
+ * mongodb-memory-server; the node is a stand-in.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import mongoose from 'mongoose';
@@ -22,13 +23,38 @@ vi.mock('@/lib/web3/provider', async (original) => ({
   }),
 }));
 vi.mock('@/lib/supply', () => ({ calculateTotalSupply: async () => 1_000_000 }));
+// config.json's `network.blockTime` (none unless a test sets one; a local config.json may have one)
+const settings = vi.hoisted(() => ({ blockTime: undefined as number | undefined }));
+vi.mock('@/lib/config', async (original) => {
+  const actual = await original<typeof import('@/lib/config')>();
+  return {
+    ...actual,
+    loadConfig: () => {
+      const config = actual.loadConfig();
+      return { ...config, network: { ...config.network, blockTime: settings.blockTime } };
+    },
+  };
+});
+// the database going away under a read
+const database = vi.hoisted(() => ({ away: false }));
+vi.mock('@/lib/db/get-db', async (original) => {
+  const actual = await original<typeof import('@/lib/db/get-db')>();
+  return {
+    ...actual,
+    requireDb: () => {
+      if (database.away) throw new Error('the database is away');
+      return actual.requireDb();
+    },
+  };
+});
 
 import { Account, Block, Log, ScanProgress, Transaction } from '@/models/index';
-import { clearChainStatsCache, getChainStats } from '@/lib/stats';
+import { clearChainStatsCache, getChainStats, measuredBlockTime } from '@/lib/stats';
 import { GET as statsGet } from '@/app/api/stats/route';
 import { GET as gasGet } from '@/app/api/stats/gas/route';
 import { GET as txGet } from '@/app/api/tx/[hash]/route';
 import { GET as dailyGet } from '@/app/api/stats/daily/route';
+import { GET as clientConfigGet } from '@/app/api/config/client/route';
 
 const pad = (prefix: string, length = 40) => `0x${prefix.padEnd(length, '0')}`;
 const MINER_A = pad('a1');
@@ -57,6 +83,8 @@ beforeEach(async () => {
   await mongoose.connection.db?.dropDatabase();
   clearChainStatsCache();
   node.gasPrice = '0x77359400';
+  settings.blockTime = undefined;
+  database.away = false;
 });
 
 afterEach(() => vi.restoreAllMocks());
@@ -239,5 +267,68 @@ describe('daily statistics', () => {
     });
     expect(yesterday).toMatchObject({ transactions: 1, avgGasPrice: 4, activeAddresses: 1 });
     expect(dayBefore).toMatchObject({ transactions: 0, blocks: 0, avgGasPrice: null });
+  });
+});
+
+describe('the measured block time', () => {
+  it('is null before two blocks are stored', async () => {
+    expect(await measuredBlockTime()).toBeNull();
+    await Block.collection.insertOne({ number: 10, hash: pad('b10', 64), timestamp: T0 });
+    clearChainStatsCache();
+    expect(await measuredBlockTime()).toBeNull();
+  });
+
+  it('is the seconds per block over the window, by block number', async () => {
+    await storeBlocks();
+    // 22 s over blocks 10 to 12
+    expect(await measuredBlockTime()).toBe(11);
+    // blocks 11 and 12
+    expect(await measuredBlockTime(1)).toBe(12);
+  });
+
+  it('counts the blocks between two stored ones, not the stored ones', async () => {
+    await Block.collection.insertMany([
+      { number: 100, hash: pad('c100', 64), timestamp: T0 },
+      { number: 110, hash: pad('c110', 64), timestamp: T0 + 130 },
+    ]);
+    expect(await measuredBlockTime()).toBe(13);
+  });
+
+  it('is null while the database is away, and is read again the next time', async () => {
+    await storeBlocks();
+    database.away = true;
+    expect(await measuredBlockTime()).toBeNull();
+    database.away = false;
+    expect(await measuredBlockTime()).toBe(11);
+  });
+});
+
+describe('the block time of the client settings', () => {
+  it("is config.json's when it sets one", async () => {
+    await storeBlocks();
+    settings.blockTime = 13;
+    const body = await (await clientConfigGet(request('/api/config/client'))).json();
+    expect(body.network.blockTime).toBe(13);
+  });
+
+  it('is measured on the stored chain otherwise, not 12 s', async () => {
+    await storeBlocks();
+    const body = await (await clientConfigGet(request('/api/config/client'))).json();
+    expect(body.network.blockTime).toBe(11);
+  });
+
+  it('is null without stored blocks or while the database is away; the settings still load', async () => {
+    let res = await clientConfigGet(request('/api/config/client'));
+    expect(res.status).toBe(200);
+    expect((await res.json()).network.blockTime).toBeNull();
+
+    await storeBlocks();
+    clearChainStatsCache();
+    database.away = true;
+    res = await clientConfigGet(request('/api/config/client'));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.network.blockTime).toBeNull();
+    expect(body.currency.symbol).toBeTruthy();
   });
 });

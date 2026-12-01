@@ -14,6 +14,7 @@ import {
   type MarketPool,
 } from '@/lib/dex/market';
 import { logger } from '@/lib/logger';
+import { measuredBlockTime } from '@/lib/stats';
 
 /**
  * DefiLlama Pools API (DefiLlama yields format, https://yields.llama.fi/pools): the listed pools
@@ -94,8 +95,9 @@ export async function GET() {
           tokenUsd(reward),
         ]);
         rewardFarms = await farms(ADDRESSES.MASTERCHEF);
-        const blockTime = config.network?.blockTime || 12;
-        if (rewardToken && rewardUsd !== null) {
+        // config.json's block time, else the one measured on the stored chain
+        const blockTime = config.network?.blockTime ?? (await measuredBlockTime());
+        if (rewardToken && rewardUsd !== null && blockTime) {
           rewardPerYearUsd =
             Number(formatUnits(BigInt(perBlock), rewardToken.decimals)) *
             (SECONDS_PER_YEAR / blockTime) *

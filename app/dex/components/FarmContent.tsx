@@ -140,15 +140,23 @@ function FarmPoolCard({
           <p className="text-xs text-gray-500">APR</p>
           <p
             className="font-semibold text-green-400"
-            title={pool.apr < 0 ? 'Insufficient liquidity for APR calculation' : undefined}
+            title={
+              pool.apr === null
+                ? 'The block time is not known yet'
+                : pool.apr < 0
+                  ? 'Insufficient liquidity for APR calculation'
+                  : undefined
+            }
           >
-            {pool.apr < 0
-              ? '—'
-              : pool.apr >= 9999
-                ? '>9999%'
-                : pool.apr < 0.01 && pool.apr >= 0
-                  ? '<0.01%'
-                  : `${pool.apr.toFixed(2)}%`}
+            {pool.apr === null
+              ? '--'
+              : pool.apr < 0
+                ? '—'
+                : pool.apr >= 9999
+                  ? '>9999%'
+                  : pool.apr < 0.01 && pool.apr >= 0
+                    ? '<0.01%'
+                    : `${pool.apr.toFixed(2)}%`}
           </p>
         </div>
         <div>

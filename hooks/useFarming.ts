@@ -36,13 +36,14 @@ interface DexTokenConfig {
 let configLoaded = false;
 let networkConfigCache: NetworkConfig | null = null;
 let staticContractsCache: MinimalContracts | null = null;
-let blocksPerYearCache: number = 2628000; // Default
+// null until the block time is known (it was 2,628,000 = 12 s per block before 2026-12)
+let blocksPerYearCache: number | null = null;
 let dexTokenConfigCache: DexTokenConfig | null = null;
 
 async function loadFarmingConfig(): Promise<{
   networkConfig: NetworkConfig;
   staticContracts: MinimalContracts;
-  blocksPerYear: number;
+  blocksPerYear: number | null;
   dexTokenConfig: DexTokenConfig;
 }> {
   if (configLoaded && networkConfigCache && staticContractsCache && dexTokenConfigCache) {
@@ -144,7 +145,8 @@ export interface PoolData {
   lpToken: string;
   allocPoint: bigint;
   totalStaked: bigint;
-  apr: number;
+  /** Percent a year; null without a block time (blocks per year are not known) */
+  apr: number | null;
   token0Symbol: string;
   token1Symbol: string;
   token0LogoURI?: string;
@@ -204,7 +206,7 @@ export function useFarming(options: UseFarmingOptions = {}) {
   const [configReady, setConfigReady] = useState(false);
   const [networkConfig, setNetworkConfig] = useState<NetworkConfig | null>(null);
   const [staticContracts, setStaticContracts] = useState<MinimalContracts | null>(null);
-  const [blocksPerYear, setBlocksPerYear] = useState<number>(2628000);
+  const [blocksPerYear, setBlocksPerYear] = useState<number | null>(null);
   const [dexTokenConfig, setDexTokenConfig] = useState<DexTokenConfig | null>(null);
 
   // Use external values if provided, otherwise use internal
@@ -603,8 +605,9 @@ export function useFarming(options: UseFarmingOptions = {}) {
             console.log('[fetchPools] Could not fetch pair token info for pool', pid);
           }
 
-          // Calculate APR based on TVL (Total Value Locked)
-          const blocksPerYearBigInt = BigInt(blocksPerYear);
+          // Calculate APR based on TVL (Total Value Locked); none without a block time (the
+          // blocks a year)
+          const blocksPerYearBigInt = BigInt(blocksPerYear ?? 0);
           const poolYearlyReward =
             totalAlloc > 0n
               ? (rewardRate * blocksPerYearBigInt * info.allocPoint) / totalAlloc
@@ -711,7 +714,7 @@ export function useFarming(options: UseFarmingOptions = {}) {
             lpToken: info.lpToken,
             allocPoint: info.allocPoint,
             totalStaked: info.totalStaked,
-            apr,
+            apr: blocksPerYear === null ? null : apr,
             token0Symbol,
             token1Symbol,
           });

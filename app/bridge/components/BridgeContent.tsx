@@ -145,7 +145,10 @@ export function BridgeContent() {
     chainId: source.chainId,
     query: { enabled: route.depositTerms.length > 0, refetchInterval: 15000 },
   });
-  const termsMarginBlocks = Math.ceil(DEPOSIT_TERMS_MARGIN_SECONDS / source.blockTime);
+  // without a block time the hour is not counted in blocks: every announced rule counts
+  const termsMarginBlocks = source.blockTime
+    ? Math.ceil(DEPOSIT_TERMS_MARGIN_SECONDS / source.blockTime)
+    : Infinity;
   const terms =
     direction === 'deposit'
       ? depositTermsForForm(
@@ -170,7 +173,7 @@ export function BridgeContent() {
     sourceBlock !== undefined &&
     upcoming.fromBlock <= Number(sourceBlock) + 1 + termsMarginBlocks;
   const upcomingIn = (() => {
-    if (!upcoming || sourceBlock === undefined) return '';
+    if (!upcoming || sourceBlock === undefined || !source.blockTime) return '';
     const seconds = (upcoming.fromBlock - Number(sourceBlock)) * source.blockTime;
     if (seconds >= 172800) return `${Math.round(seconds / 86400)} days`;
     if (seconds >= 5400) return `${Math.round(seconds / 3600)} hours`;
@@ -449,7 +452,8 @@ export function BridgeContent() {
           )}
           {upcoming && (
             <div className="text-xs text-amber-300/90 mt-2">
-              From block {upcoming.fromBlock.toLocaleString()} (in about {upcomingIn}):{' '}
+              From block {upcoming.fromBlock.toLocaleString()}
+              {upcomingIn && ` (in about ${upcomingIn})`}:{' '}
               {upcoming.min > 0n || upcoming.fee > 0n
                 ? [
                     upcoming.min > 0n && `minimum ${termAmount(upcoming.min)}`,

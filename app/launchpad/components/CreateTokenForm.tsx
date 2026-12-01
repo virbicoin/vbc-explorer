@@ -18,11 +18,12 @@ import { getCurrencySymbol, initializeCurrencyConfig } from '@/lib/client-config
 
 type PaymentMethod = 'native' | 'alternative';
 
-// sessionStorage key for the create-form draft (survives tab switches)
-// Explorer registration retry (blocks are ~12 s apart; the node may lag right after deployment)
+// Explorer registration retry: the explorer's node may not have the deployment's block yet when
+// the wallet reports it mined
 const REGISTER_MAX_ATTEMPTS = 3;
 const REGISTER_RETRY_DELAY_MS = 12_000;
 
+// sessionStorage key for the create-form draft (survives tab switches)
 const DRAFT_KEY = 'launchpad-create-token-draft';
 
 export function CreateTokenForm() {

@@ -24,7 +24,8 @@ let networkCache: {
   /** The node's public WebSocket ('' when there is none): hooks/useNewBlocks.ts */
   wsUrl: string;
   explorer: string;
-  blockTime: number;
+  /** Seconds per block (config.json's, else measured on chain); null when unknown. */
+  blockTime: number | null;
 } | null = null;
 
 /**
@@ -50,7 +51,7 @@ export async function initializeCurrencyConfig(): Promise<void> {
         rpcUrl: config.network?.rpcUrl || 'http://localhost:8545',
         wsUrl: config.network?.wsUrl || '',
         explorer: config.network?.explorer || '',
-        blockTime: config.network?.blockTime || 12,
+        blockTime: config.network?.blockTime ?? null,
       };
     }
   } catch {
@@ -67,7 +68,7 @@ export async function initializeCurrencyConfig(): Promise<void> {
       rpcUrl: 'http://localhost:8545',
       wsUrl: '',
       explorer: '',
-      blockTime: 12,
+      blockTime: null,
     };
   }
 }
@@ -156,6 +157,6 @@ export function getNetworkConfig() {
     rpcUrl: networkCache?.rpcUrl || 'http://localhost:8545',
     wsUrl: networkCache?.wsUrl || '',
     explorer: networkCache?.explorer || '',
-    blockTime: networkCache?.blockTime || 12,
+    blockTime: networkCache?.blockTime ?? null,
   };
 }

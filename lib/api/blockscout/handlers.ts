@@ -174,6 +174,7 @@ export async function getBlockCountdown(blockno: string) {
     if (target <= head) return errorResponse('NOTOK', 'Error! Block number already pass');
 
     const blockTime = await averageBlockTime(head);
+    if (blockTime <= 0) return errorResponse('Error estimating the countdown time');
     const remaining = target - head;
 
     return successResponse({

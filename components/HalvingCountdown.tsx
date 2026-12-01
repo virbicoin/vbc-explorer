@@ -10,8 +10,6 @@ import {
   type RewardScheduleConfig,
 } from '@/lib/reward-schedule';
 
-const DEFAULT_BLOCK_TIME = 12; // seconds (network target)
-
 const pad2 = (value: number): string => String(value).padStart(2, '0');
 
 interface TimerUnitsProps {
@@ -78,7 +76,11 @@ function CountdownTimer({ blocksRemaining, blockTime }: CountdownTimerProps) {
 
 interface HalvingCountdownProps {
   latestBlock?: number;
-  avgBlockTime?: string;
+  /**
+   * Seconds per block for the time left (config.json's `network.blockTime`, else measured over the
+   * last 100,000 stored blocks: /api/config/client). Without one no time is shown, only the blocks.
+   */
+  blockTime?: number | null;
   /** config.json `rewards` (from /api/config/client); null or missing = Ethereum's schedule */
   rewards?: RewardScheduleConfig | null;
   /** Native currency symbol from config.json */
@@ -88,7 +90,7 @@ interface HalvingCountdownProps {
 /** Countdown to the next block where the block reward changes, from the configured schedule. */
 export default function HalvingCountdown({
   latestBlock,
-  avgBlockTime,
+  blockTime,
   rewards,
   symbol = '',
 }: HalvingCountdownProps) {
@@ -106,9 +108,9 @@ export default function HalvingCountdown({
   const noFurtherChange = hasBlock && change === null;
   const unit = symbol ? ` ${symbol}` : '';
 
-  const parsedBlockTime = avgBlockTime !== undefined ? parseFloat(avgBlockTime) : NaN;
-  const blockTime =
-    !isNaN(parsedBlockTime) && parsedBlockTime > 0 ? parsedBlockTime : DEFAULT_BLOCK_TIME;
+  // A proof-of-work chain has no fixed block time: none known, no time (until 2026-12 an unknown
+  // one was taken as 12 s)
+  const secondsPerBlock = typeof blockTime === 'number' && blockTime > 0 ? blockTime : null;
 
   const blocksRemaining = hasBlock && nextBlock !== null ? nextBlock - latestBlock : null;
   const progress =
@@ -168,11 +170,11 @@ export default function HalvingCountdown({
           <div className="text-lg font-semibold text-gray-400">
             No further reward change scheduled
           </div>
-        ) : blocksRemaining !== null && hasBlock ? (
+        ) : blocksRemaining !== null && hasBlock && secondsPerBlock !== null ? (
           <CountdownTimer
             key={latestBlock}
             blocksRemaining={blocksRemaining}
-            blockTime={blockTime}
+            blockTime={secondsPerBlock}
           />
         ) : (
           <TimerUnits days="--" hours="--" minutes="--" seconds="--" />

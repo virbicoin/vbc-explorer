@@ -10,6 +10,7 @@ import { connectDB } from '../models/index';
 import { countAll } from './db/count';
 import { requireDb } from './db/get-db';
 import { calculateTotalSupply } from './supply';
+import { logger } from './logger';
 
 export interface ChainStats {
   latestBlock: number | null;
@@ -34,6 +35,53 @@ export interface ChainStats {
 
 /** The blocks the averages are taken over. */
 const RECENT_BLOCKS = 100;
+
+/** The window the chain's block time is measured over when config.json does not set one. */
+const BLOCK_TIME_WINDOW = 100_000;
+const blockTimeCache = new Map<number, { at: number; value: Promise<number | null> }>();
+
+/**
+ * Seconds per block over the last `window` stored blocks: (newest − oldest timestamp) ÷ (blocks
+ * between), from two reads on the number index; null before two blocks are stored or while the
+ * database is away (a failed read is not cached). Cached for 10 minutes.
+ *
+ * A proof-of-work chain has no fixed block time (it moves with the hashrate and, under EIP-100,
+ * with the share of blocks with uncles), so the explorer measures it instead of assuming one
+ * (until 2026-12 the code assumed 12 s wherever config.json had no `network.blockTime`).
+ */
+export function measuredBlockTime(window = BLOCK_TIME_WINDOW): Promise<number | null> {
+  const cached = blockTimeCache.get(window);
+  if (cached && Date.now() - cached.at < 600_000) return cached.value;
+  const value = (async () => {
+    await connectDB();
+    const blocks = requireDb().collection('Block');
+    const head = await blocks
+      .find({})
+      .sort({ number: -1 })
+      .limit(1)
+      .project({ number: 1, timestamp: 1 })
+      .next();
+    if (!head) return null;
+    const oldest = await blocks
+      .find({ number: { $gte: Number(head.number) - window } })
+      .sort({ number: 1 })
+      .limit(1)
+      .project({ number: 1, timestamp: 1 })
+      .next();
+    const span = oldest ? Number(head.number) - Number(oldest.number) : 0;
+    if (!oldest || span <= 0) return null;
+    const seconds = (Number(head.timestamp) - Number(oldest.timestamp)) / span;
+    return seconds > 0 ? seconds : null;
+  })();
+  const settled = value.catch((error: unknown) => {
+    blockTimeCache.delete(window);
+    logger.warn('Could not measure the block time', { error: String(error) });
+    return null;
+  });
+  blockTimeCache.set(window, { at: Date.now(), value: settled });
+  return settled;
+}
+
 const CACHE_MS = 60_000;
 
 let cache: { at: number; value: Promise<ChainStats> } | null = null;
@@ -141,6 +189,7 @@ async function readChainStats(): Promise<ChainStats> {
 /** Forgets the cached figures (tests). */
 export function clearChainStatsCache(): void {
   cache = null;
+  blockTimeCache.clear();
 }
 
 /** The chain figures, read again at most once a minute. */

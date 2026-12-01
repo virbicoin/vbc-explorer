@@ -7,6 +7,7 @@ import {
 } from '../../../../lib/config';
 import { buildAddressTags, type AddressTagSources } from '../../../../lib/address-tags';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
+import { measuredBlockTime } from '@/lib/stats';
 
 // Type for bridge config (native chain <-> remote chain via lock/mint)
 interface BridgeRemote {
@@ -92,7 +93,9 @@ export async function GET(request: NextRequest) {
         rpcUrl: config.network?.rpcUrl || 'http://localhost:8545',
         wsUrl: config.network?.wsUrl || '',
         explorer: config.network?.explorer || '',
-        blockTime: config.network?.blockTime || 12,
+        // seconds per block: config.json's, else measured on the stored chain (null before two
+        // blocks are stored). Until 2026-12 it was 12 whenever config.json had none.
+        blockTime: config.network?.blockTime ?? (await measuredBlockTime()),
       },
       // Block reward schedule (lib/reward-schedule.ts); null = Ethereum's
       rewards: config.rewards ?? null,

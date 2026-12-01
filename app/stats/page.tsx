@@ -19,6 +19,7 @@ import {
 } from '@heroicons/react/24/outline';
 import {
   getCurrencySymbol,
+  getNetworkConfig,
   getRewardsConfig,
   initializeCurrencyConfig,
 } from '../../lib/client-config';
@@ -98,6 +99,8 @@ export default function StatsPage() {
   const [dailyStatsLoading, setDailyStatsLoading] = useState(false);
   const [currencySymbol, setCurrencySymbol] = useState<string>('');
   const [rewardsConfig, setRewardsConfig] = useState<RewardScheduleConfig | null>(null);
+  // seconds per block over the long run, for the reward countdown (null until known)
+  const [blockTime, setBlockTime] = useState<number | null>(null);
   const [selectedPeriod, setSelectedPeriod] = useState<'7d' | '30d' | '90d'>('30d');
 
   useEffect(() => {
@@ -106,6 +109,7 @@ export default function StatsPage() {
       await initializeCurrencyConfig();
       setCurrencySymbol(getCurrencySymbol());
       setRewardsConfig(getRewardsConfig());
+      setBlockTime(getNetworkConfig().blockTime);
     };
     init();
   }, []);
@@ -405,7 +409,7 @@ export default function StatsPage() {
           </h2>
           <HalvingCountdown
             latestBlock={stats?.latestBlock ?? undefined}
-            avgBlockTime={stats?.avgBlockTime ?? undefined}
+            blockTime={blockTime}
             rewards={rewardsConfig}
             symbol={currencySymbol}
           />

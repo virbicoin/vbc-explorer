@@ -682,6 +682,18 @@ DEX に続いて、DEX 以外で作った値を出していた箇所を直した
 - ノードが答えなかった値は null（`/api/network/node`）。日次統計は UTC の日で区切り、画面も UTC の日付で出す（`timeZone: 'UTC'`）
 - テスト: `tests/api/chain-stats.test.ts`、`tests/api/etherscan-compat.test.ts`（`chainsize` は未知の action）
 
+## 修正（2026-12-02）: ブロック時間を決め打ちしない
+
+ユーザーの指示（「vbc/以下で12sになっているものがあれば修正してください」）。config.json に `network.blockTime` がないと、コードは 12 秒とみなしていた: `/api/config/client`・`lib/client-config.ts`・`lib/config.ts` の既定、ブリッジ画面、ファームの 1 年のブロック数（2,628,000）、DefiLlama の pools の報酬 APY、v2 stats の平均ブロック時間、`/stats` の報酬のカウントダウン（コメントには「network target」とあった）。
+
+- **プルーフ・オブ・ワークのチェーンに決まったブロック時間はない。** VirBiCoin の難易度調整（両クライアント、Byzantium 以降の EIP-100。調整の分母は 512、9 秒の区切り）は、親にアンクルがある割合を u として 9 / ln((2 + u) / (1 + u)) 秒に落ち着く（u = 0 で 12.98 秒、u = 0.3 で約 15.8 秒）。本番の実測は全期間で 13.43 秒、月平均は 12.4〜13.5 秒、アンクルが 30% あった 2026-11 は 15.74 秒。`DurationLimit = 12`（go-virbicoin）と chainspec の `durationLimit`（Ovbc）は Frontier の式の値で、今の難易度には使われていない（コンセンサスの値なので変えない）
+- **ブロック時間は config.json の `network.blockTime`、なければ `measuredBlockTime()`（`lib/stats.ts`）。** 保存済みの直近 100,000 ブロックの（先頭の時刻 − 最古の時刻）÷（ブロック番号の差）。10 分キャッシュ。保存済みのブロックが 2 つ未満なら null、DB が答えなければ null（キャッシュしない。`/api/config/client` は DB が落ちていても 200 を返す）。`/api/config/client` の `network.blockTime` がこの値を返し、画面はそれを使う
+- **秒数を決め打ちしない。分からないときは出さない**: ファームの APR は null（「--」）、報酬のカウントダウンは残りブロック数だけ、ブリッジ画面は予告済みのルールをすべて当てはめ（1 時間先がどのブロックか分からないので）、時期を書かない、DefiLlama の報酬 APY は null、v2 stats の `average_block_time` は null（ノードが答えなければ `gas_prices` も null。1 gwei にしない）、Etherscan 形式の `getblockcountdown` はエラー
+- `/stats` の報酬のカウントダウンは上の長期の値を使う。ホームの「Avg Block Time」（直近 100 ブロック）は 11.8〜15.3 秒と揺れ、数十万ブロック先の時刻が数十日ずれる（vbc-stats は 200,000 ブロック、virbicoin.com は 100,000 ブロックの平均を使う）
+- 本番 TK04 の config.json は `network.blockTime: 13`（変えていない。運営者の値が優先）
+- 残っている問題（未修正）: ファーム画面の APR（`hooks/useFarming.ts`）は報酬トークンをコインの価格で評価し、安定通貨のないプールの TVL を両側の枚数の和にしている（VBCG は約 1.7 VBC）。DefiLlama の pools は `lib/dex/market.ts` で正しく出している
+- テスト: `tests/api/chain-stats.test.ts`（測定・クライアント設定・DB 障害）、`tests/api/v2-blocks-stats.test.ts`、`tests/lib/farming-config.test.ts`
+
 ## 修正（2026-12-01）: DEX の市場データを 1 か所に
 
 ユーザーの指示（作った値を出さない。「持っていないデータは作らない」）で、DEX の API を見直した。30 本の API が別々に価格・出来高・TVL を計算していて、次のような作った値・壊れた値を出していた（本番で確かめたもの）:

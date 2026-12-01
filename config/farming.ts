@@ -30,7 +30,8 @@ export interface NetworkConfig {
   chainId: number;
   rpcUrl: string;
   explorer: string;
-  blockTime: number;
+  /** Seconds per block; null until the settings are loaded. */
+  blockTime: number | null;
 }
 
 // Minimal static contracts (only what's needed to bootstrap)
@@ -58,8 +59,9 @@ export interface FarmingConfig {
   settings: {
     rewardPerBlock: string;
     rewardPerBlockFormatted: string;
-    blocksPerDay: number;
-    blocksPerYear: number;
+    /** null until the block time is known */
+    blocksPerDay: number | null;
+    blocksPerYear: number | null;
   };
 }
 
@@ -70,7 +72,7 @@ export const DEFAULT_NETWORK_CONFIG: NetworkConfig = {
   chainId: 1,
   rpcUrl: 'http://localhost:8545',
   explorer: 'https://etherscan.io',
-  blockTime: 12, // Ethereum average block time
+  blockTime: null, // from /api/config/client (config.json or measured on chain)
 };
 
 // Default empty contracts (to be populated from config.json)
@@ -90,7 +92,7 @@ export function initFarmingConfig(config: {
     chainId?: number;
     rpcUrl?: string;
     explorer?: string;
-    blockTime?: number;
+    blockTime?: number | null;
   };
   dex?: {
     router?: string;
@@ -126,13 +128,13 @@ export function getStaticContracts(): MinimalContracts {
 // Block timing constants (calculated from block time)
 const SECONDS_PER_YEAR = 31_536_000; // 365 days
 
-export function getBlocksPerDay(): number {
-  return Math.floor(86400 / NETWORK_CONFIG.blockTime);
+export function getBlocksPerDay(): number | null {
+  return NETWORK_CONFIG.blockTime ? Math.floor(86400 / NETWORK_CONFIG.blockTime) : null;
 }
 
-export function getBlocksPerYear(): number {
+export function getBlocksPerYear(): number | null {
   // Use seconds per year directly for more accurate calculation
-  return Math.floor(SECONDS_PER_YEAR / NETWORK_CONFIG.blockTime);
+  return NETWORK_CONFIG.blockTime ? Math.floor(SECONDS_PER_YEAR / NETWORK_CONFIG.blockTime) : null;
 }
 
 // Legacy compatibility - FARMING_CONFIG with placeholder values for dynamic fields
@@ -164,8 +166,6 @@ export function createFarmingConfig(): FarmingConfig {
 
 // Legacy exports for backward compatibility
 export { NETWORK_CONFIG, STATIC_CONTRACTS };
-export const BLOCKS_PER_DAY = Math.floor(86400 / DEFAULT_NETWORK_CONFIG.blockTime);
-export const BLOCKS_PER_YEAR = BLOCKS_PER_DAY * 365;
 export const FARMING_CONFIG: FarmingConfig = createFarmingConfig();
 export const MASTER_CHEF_ADDRESS = DEFAULT_STATIC_CONTRACTS.masterChef;
 export const REWARD_TOKEN_ADDRESS = '0x0000000000000000000000000000000000000000' as `0x${string}`; // Use dynamic fetching

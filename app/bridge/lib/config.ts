@@ -47,8 +47,12 @@ export interface BridgeSource {
   nativeSymbol: string;
   rpcUrl: string;
   explorer: string;
-  /** Average seconds between blocks (config.json `network.blockTime`), for "in about …" texts. */
-  blockTime: number;
+  /**
+   * Seconds per block (config.json `network.blockTime`, else measured on the stored chain), for the
+   * "in about …" texts and the hour the form looks ahead. null when the explorer has none (no
+   * stored blocks yet): every announced rule then counts for the form and no time is given.
+   */
+  blockTime: number | null;
 }
 
 /** What leaves the source chain on a given route. */
@@ -317,7 +321,7 @@ export async function fetchBridgeConfig(): Promise<BridgeConfig | null> {
     nativeSymbol: cfg.currency?.symbol ?? net.name,
     rpcUrl: net.rpcUrl,
     explorer: net.explorer,
-    blockTime: Number(net.blockTime) > 0 ? Number(net.blockTime) : 12,
+    blockTime: Number(net.blockTime) > 0 ? Number(net.blockTime) : null,
   };
 
   // Prefer the multi-route shape; fall back to the legacy single vault/remote.

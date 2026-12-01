@@ -432,7 +432,7 @@ const apiCategories: ApiCategory[] = [
         path: '/api/v2/stats',
         description: 'Get network statistics',
         response:
-          '{"total_blocks":"12345","total_transactions":"67890","average_block_time":12000,...}',
+          '{"total_blocks":"12345","total_transactions":"67890","average_block_time":13430.5,...}',
         sampleUrl: '/api/v2/stats',
       },
     ],

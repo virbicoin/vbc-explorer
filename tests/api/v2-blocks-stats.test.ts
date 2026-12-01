@@ -149,8 +149,18 @@ describe('GET /api/v2/stats', () => {
       transactions_today: '3',
       total_addresses: '4',
       total_verified_contracts: '1',
+      // blocks 10 s apart
+      average_block_time: 10_000,
+      // the node (a closed port) does not answer: no gas price, not 1 gwei
+      gas_prices: null,
+      static_gas_price: null,
     });
-    expect(typeof body.gas_prices).toBe('object');
+  });
+
+  it('reports no average block time before two blocks are stored, not 12 s', async () => {
+    await Block.collection.insertOne(block(1));
+    const body = await (await statsGet(request('/api/v2/stats'))).json();
+    expect(body.average_block_time).toBeNull();
   });
 
   it('reports no address total without the richlist, which keeps the balances', async () => {

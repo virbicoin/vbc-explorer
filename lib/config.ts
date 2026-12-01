@@ -455,7 +455,6 @@ export const readConfig = (): AppConfig => {
         chainId: 1,
         name: 'Ethereum Mainnet',
         rpcUrl: 'http://localhost:8545',
-        blockTime: 12,
       },
       dex: {
         enabled: false,
@@ -530,7 +529,6 @@ export const readConfig = (): AppConfig => {
         chainId: 1,
         name: 'Ethereum Mainnet',
         rpcUrl: 'http://localhost:8545',
-        blockTime: 12,
       },
       dex: {
         enabled: false,

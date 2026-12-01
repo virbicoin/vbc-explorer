@@ -70,16 +70,16 @@ export async function GET(request: NextRequest) {
         ? totalSupplyWei
         : totalSupplyWei - excludedWei;
 
-    // Get gas price
-    let gasPrice = '1000000000'; // 1 gwei default
+    // The node's gas price (wei); null when the node does not answer
+    let gasPrice: string | null = null;
     try {
       gasPrice = (await getClient().getGasPrice()).toString();
     } catch (error) {
       console.error('Error fetching gas price:', error);
     }
 
-    // Calculate average block time (last 100 blocks)
-    let avgBlockTime = 12;
+    // Average block time over the last 100 stored blocks (seconds); null before two are stored
+    let avgBlockTime: number | null = null;
     try {
       const recentBlocks = await Block.find({})
         .sort({ number: -1 })
@@ -88,10 +88,11 @@ export async function GET(request: NextRequest) {
         .lean();
 
       if (recentBlocks.length > 1) {
-        const timeDiff =
-          (recentBlocks[0].timestamp as number) -
-          (recentBlocks[recentBlocks.length - 1].timestamp as number);
-        avgBlockTime = timeDiff / (recentBlocks.length - 1);
+        const newest = recentBlocks[0];
+        const oldest = recentBlocks[recentBlocks.length - 1];
+        const span = (newest.number as number) - (oldest.number as number);
+        const timeDiff = (newest.timestamp as number) - (oldest.timestamp as number);
+        if (span > 0 && timeDiff > 0) avgBlockTime = timeDiff / span;
       }
     } catch (error) {
       console.error('Error calculating avg block time:', error);
@@ -119,7 +120,7 @@ export async function GET(request: NextRequest) {
 
       // Block info
       total_blocks: blockNumber.toString(),
-      average_block_time: avgBlockTime * 1000, // in milliseconds
+      average_block_time: avgBlockTime === null ? null : avgBlockTime * 1000, // in milliseconds
 
       // Transaction info
       total_transactions: totalTransactions.toString(),
@@ -139,11 +140,14 @@ export async function GET(request: NextRequest) {
       market_cap: marketCap,
 
       // Gas info
-      gas_prices: {
-        slow: gasPrice,
-        average: gasPrice,
-        fast: gasPrice,
-      },
+      gas_prices:
+        gasPrice === null
+          ? null
+          : {
+              slow: gasPrice,
+              average: gasPrice,
+              fast: gasPrice,
+            },
       gas_used_today: '0',
       gas_price_updated_at: new Date().toISOString(),
 
