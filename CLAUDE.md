@@ -446,6 +446,11 @@ export async function GET(request: NextRequest) {
 - **リオーグで転送を失ったトークンは、保有者を作り直す**: `replaceBlock()` が、消す転送のトークンの `tokens.reorgedTransfers` を 1 増やす（消す前に。置き換え後の範囲にそのトークンの転送がなければ、ほかに再計算のきっかけがなく、消えた転送の保有者が残っていた）。`updateToken()` は新しい転送があるとき**か** `reorgedTransfers > 0` のときに `recomputeHolders()` を呼び、0 に戻す。VRC-1155 は `syncErc1155Range()` が同じことをする
 - `updateToken()` の最後の位置の更新は、読み始めたときの `transfersScannedTo` と `reorgedTransfers` が変わっていないときだけ行う（その間に `replaceBlock()` が巻き戻した位置を上書きしない。上書きすると、その高さを読み飛ばす）
 - 新しいトークンの判定は `probeToken()` だけ: name・symbol・decimals が答えれば VRC-20、そうでなく `supportsInterface(0x80ac58cd)` が true なら VRC-721、false を返したときだけ `tokenURI(1)` を試す（revert したら試さない。判定を広げると再スキャンで登録が増える）
+- **「トークンではない」と決めるのは、コントラクトが答えたときだけ**（2026-12-01）: `probeToken()` は、呼び出しが失敗しても、ノードが不在（`nodeIsAway()`、`lib/web3/provider.ts`: その呼び出しに応答がなく、ブロック番号にも答えない）なら判定せずに例外を投げる。`scanForTokens()` は位置を未確認の作成の手前に残して次の回にやり直し、`adoptContractsCreatedByContracts()` は確認済みの印を付けない。それまでは失敗をすべて「トークンではない」と扱って位置を進めていたので、ノードの再起動に重なった作成は `--rescan` するまで登録されなかった（本番で起きた形跡はない。コードを読んで見つけた）
+  - 応答はないがノードがほかの要求には答える場合（その呼び出しだけがノードの手に余る）は、コントラクトの側の問題として「トークンではない」にする。待つと、走査がそのコントラクトで止まり続ける
+  - VRC-1155 の索引も同じ（`createErc1155Node().call`）: 「ERC-1155 ではない」と空の名前は一度記録すると直らないので、ノードが不在のときは範囲ごとやり直す
+  - **失敗を「コントラクトの答え」として永続的に記録する処理を足すときは、`nodeIsAway()` で分ける。** Ovbc では revert も接続の失敗もログ上は同じ「RPC Request failed.」に見える
+  - TK01 で確かめた: ジョブの開始直後にノード（gvbc）を止めると「Token scan stopped: the node did not answer」と出て、位置は未確認の作成の手前（1,200,000）のまま、「トークンではない」の判定は 0 件。ノードを戻すと、外しておいたトークンが同じ内容で登録され、位置は先端まで進んだ
 - `Contract` の文書は sync が先に作る。無いときだけ `$setOnInsert` で足す（`ERC` は `ERC_CODES`。以前は VRC-721 に 3 = ERC223 を書いていた）
 - ABI は人が読める形式の 1 つの配列（`callContract` が解釈する）。JSON の ABI を足さない
 - 単発実行（フラグ付き）は終わったら `process.exit(0)` する。キャッシュのタイマーなどが残り、以前は終了しなかった
