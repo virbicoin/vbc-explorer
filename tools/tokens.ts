@@ -54,7 +54,7 @@ import {
   type NftTransferDoc,
   type TransferLog,
 } from '../lib/sync/token-transfers';
-import { callContract, getClient } from '../lib/web3/provider';
+import { callContract, getClient, nodeGaveNoAnswer, nodeIsAway } from '../lib/web3/provider';
 
 const MINUTE = 60_000;
 /** Stored blocks per query when looking for contract creations. */
@@ -349,17 +349,25 @@ interface ProbedToken {
  * has tokenURI.
  */
 async function probeToken(address: string): Promise<ProbedToken | null> {
+  // A call that fails is the contract's "no" (a revert, no answer to give), and the callers
+  // record it for good. A node that is away has not been asked: that is thrown, and the caller
+  // keeps its marker
+  const unlessAway = async (error: unknown) => {
+    if (await nodeIsAway(error)) throw error;
+  };
   try {
     const name = (await read(address, 'name')) as string;
     const symbol = (await read(address, 'symbol')) as string;
     const decimals = Number(await read(address, 'decimals'));
     // totalSupply may fail on an EVM older than the contract's compiler target (SELFBALANCE, ...)
-    const totalSupply = (await read(address, 'totalSupply').catch((error) => {
+    const totalSupply = (await read(address, 'totalSupply').catch(async (error) => {
+      await unlessAway(error);
       console.log(`⚠️ Could not get totalSupply for ${name} (${message(error)}); taking 0`);
       return 0n;
     })) as bigint;
     return { type: 'VRC-20', name, symbol, decimals, totalSupply };
   } catch (error) {
+    await unlessAway(error);
     // the normal answer of a contract that is no fungible token
     if (!loadConfig().quiet) console.log(`↪ ${address} is not an ERC-20 token (${message(error)})`);
   }
@@ -367,7 +375,8 @@ async function probeToken(address: string): Promise<ProbedToken | null> {
     if (!(await read(address, 'supportsInterface', [ERC721_INTERFACE_ID]))) {
       await read(address, 'tokenURI', [1]);
     }
-  } catch {
+  } catch (error) {
+    await unlessAway(error);
     return null;
   }
   try {
@@ -375,6 +384,7 @@ async function probeToken(address: string): Promise<ProbedToken | null> {
     const symbol = String((await read(address, 'symbol')) ?? '');
     return { type: 'VRC-721', name, symbol, decimals: 0, totalSupply: 0n };
   } catch (error) {
+    await unlessAway(error);
     console.error(`❌ Error fetching details for VRC-721 token ${address}:`, error);
     return null;
   }
@@ -478,7 +488,12 @@ async function scanForTokens(): Promise<void> {
     }
     console.log(`📊 Token scan up to ${latest}: ${created} new token(s)`);
   } catch (error) {
-    console.error('❌ An error occurred during token scanning:', error);
+    if (nodeGaveNoAnswer(error)) {
+      // the marker stays before the creation that could not be checked
+      console.warn(`⏳ Token scan stopped: the node did not answer (${message(error)})`);
+    } else {
+      console.error('❌ An error occurred during token scanning:', error);
+    }
   }
 }
 
@@ -518,6 +533,14 @@ async function adoptContractsCreatedByContracts(): Promise<void> {
       registered++;
       await markPair(address);
     } catch (error) {
+      if (nodeGaveNoAnswer(error)) {
+        // not checked: this one and the rest are looked at in the next round
+        probedCreatedContracts.delete(address);
+        console.warn(
+          `⏳ Contracts created by contracts: the node did not answer (${message(error)})`
+        );
+        break;
+      }
       console.warn(`⚠️ Could not check ${address} (created by a contract):`, message(error));
     }
   }

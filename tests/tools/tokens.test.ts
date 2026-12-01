@@ -46,13 +46,23 @@ let logs: Array<Record<string, unknown>> = [];
 /** eth_getLogs ranges asked for, per address. */
 let asked: Array<{ address: string; from: number; to: number }> = [];
 
+/** `away`: the node answers nothing, as while it restarts. */
+const node = vi.hoisted(() => ({ away: false }));
+
 vi.mock('@/lib/web3/provider', async (original) => ({
   ...(await original<typeof import('@/lib/web3/provider')>()),
   callContract: vi.fn(async (_abi: unknown, address: string, fn: string) => {
+    if (node.away) {
+      // what callContract() throws when the request fails: viem's error is the cause
+      throw new Error(`${fn}(): HTTP request failed.`, { cause: { name: 'HttpRequestError' } });
+    }
     const key = `${address.toLowerCase()}.${fn}`;
     if (!chain.has(key)) throw new Error(`${fn}(): execution reverted`);
     return chain.get(key);
   }),
+  isNodeConnected: async () => !node.away,
+  nodeIsAway: async (error: unknown) =>
+    (await original<typeof import('@/lib/web3/provider')>()).nodeGaveNoAnswer(error) && node.away,
   getClient: () => ({
     request: async ({
       method,
@@ -176,6 +186,7 @@ beforeEach(async () => {
   chain.clear();
   logs = [];
   asked = [];
+  node.away = false;
   vi.spyOn(console, 'log').mockImplementation(() => {});
 
   await storeBlocks(40);
@@ -520,6 +531,43 @@ describe('npm run tokens -- --once', () => {
     });
     expect(await tokenAt(pad('dead1'))).toBeNull();
     expect(await tokenAt(pad('dead2'))).toBeNull();
+  });
+
+  it('does not take a node that is away for contracts that are no tokens', async () => {
+    const MADE = pad('3adf');
+    await InternalTransaction.collection.insertOne({
+      transactionHash: txHash(35),
+      index: 1,
+      traceAddress: [0],
+      from: FACTORY,
+      createdContract: MADE,
+      reverted: false,
+      blockNumber: 20,
+    });
+    for (const [fn, value] of Object.entries({ name: 'Made', symbol: 'MADE', decimals: 18 })) {
+      chain.set(`${MADE}.${fn}`, value);
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // the node restarts while the creations are looked at: nothing is decided
+    node.away = true;
+    await run('--once');
+    expect(await Token.collection.countDocuments()).toBe(0);
+    expect(
+      (await ScanProgress.collection.findOne({ scanType: 'tokens' }))?.lastScannedBlock ?? 0
+    ).toBe(0);
+    expect(warn.mock.calls.flat().join(' ')).toContain('the node did not answer');
+
+    // it is back: the same creations are looked at again, in the same process
+    node.away = false;
+    await run('--once');
+    expect((await Token.collection.find().toArray()).map((token) => token.address).sort()).toEqual(
+      [COIN, NFT, NFT_BY_URI, SPAM, MADE].sort()
+    );
+    expect(await ScanProgress.collection.findOne({ scanType: 'tokens' })).toMatchObject({
+      lastScannedBlock: 40,
+    });
+    warn.mockRestore();
   });
 });
 

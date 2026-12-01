@@ -31,7 +31,7 @@ import {
   toHex,
   type Hex,
 } from 'viem';
-import { getClient } from '../web3/provider';
+import { getClient, nodeIsAway } from '../web3/provider';
 import { Block, Contract, Token, TokenHolder, TokenTransfer } from '../../models/index';
 import { ERC_CODES, ERC1155_INTERFACE_ID } from '../contract/erc';
 import { hiddenFields } from '../security/display-name';
@@ -153,7 +153,11 @@ export function erc1155Balances(
 
 export interface Erc1155Node {
   getLogs(fromBlock: number, toBlock: number, topics: string[][]): Promise<RawLog[]>;
-  /** eth_call at the latest block; null when it reverts. */
+  /**
+   * eth_call at the latest block; null when the contract has no answer (a revert). Throws when
+   * the node is away: "no ERC-1155 contract" and an empty name are recorded for good, so they
+   * must be the contract's answer.
+   */
   call(to: string, data: string): Promise<string | null>;
   getCode(address: string): Promise<string>;
 }
@@ -171,7 +175,8 @@ export function createErc1155Node(): Erc1155Node {
     async call(to, data) {
       try {
         return (await request('eth_call', [{ to, data }, 'latest'])) as string;
-      } catch {
+      } catch (error) {
+        if (await nodeIsAway(error)) throw error;
         return null;
       }
     },

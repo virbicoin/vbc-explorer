@@ -40,6 +40,31 @@ export async function isNodeConnected(): Promise<boolean> {
   }
 }
 
+/**
+ * True when a request to the node got no answer (no connection, a timeout, the error page of a
+ * gateway): the error carries no JSON-RPC error of the node. A revert, a fault of the VM or an
+ * answer that does not decode is an answer.
+ */
+export function nodeGaveNoAnswer(error: unknown): boolean {
+  type Link = { name?: unknown; code?: unknown; cause?: unknown };
+  for (let link = error as Link | undefined; link; link = link.cause as Link | undefined) {
+    if (typeof link.code === 'number') return false;
+    if (link.name === 'HttpRequestError' || link.name === 'TimeoutError') return true;
+  }
+  return false;
+}
+
+/**
+ * For a job that records "this contract is no token" for good: true when its call failed because
+ * the node is away (it does not answer a block number either), so that the job keeps its marker
+ * and asks again. False when the node answered, and when it answers other requests: a call that
+ * is more than the node can take is the contract's doing, and waiting for it would hold the job
+ * at that contract for good.
+ */
+export async function nodeIsAway(error: unknown): Promise<boolean> {
+  return nodeGaveNoAnswer(error) && !(await isNodeConnected());
+}
+
 /** The runtime code at an address, '0x' when there is none. */
 export async function getCode(address: string): Promise<string> {
   return (await getClient().getCode({ address: address as `0x${string}` })) ?? '0x';
