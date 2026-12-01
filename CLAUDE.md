@@ -689,6 +689,7 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 
 ### 罠（2026-12-01 に踏んだ）
 - **viem の高水準関数（`getGasPrice()`・`getBlockNumber()` など）はテストの `request` の差し替えを通らない**（public client の action は拡張前のクライアントに結び付いている）。ノードへの問い合わせは `request({ method })` で書く。`lib/supply.ts` のブロック高もこれに直した
+- **本番 TK04 には 2026-12-01 17:55 に反映済み**（r43、承認あり。d7b9f82 → 33ed9bd、`r43-deploy.sh`、前のビルドは `explorer-next-r42-20261201-175529`）。同期は 27 秒で先端に戻り、エラーなし。本番の新しい API を HTTPS 越しに確かめた: 生のトレースは Ovbc の IPC から 11 フレーム、スワップの取引は `swapExactVBCForTokens` と引数、`chainid=1` は拒否。`transactions/stats` の `pending_transactions_count` は null（TK04 の Ovbc は txpool / parity の名前空間に答えない）
 - TK01 での確認（2026-12-01）: 変更前後で既存の 19 個の応答を比べ、違いは上の「足したもの」だけ（関数名と引数、トークン移動のブロックハッシュ、ロゴ、取引の種類、`chainid` の拒否、新しい block の分の供給量）。上位保有者はリッチリストと同じ順（残高がちょうど同じ 2 アドレスの並びだけ違う。リッチリストの API は順不同）、OsatoNFT の保有者 12 人で「アドレスの NFT の数 = 保有者一覧の残高」、生のトレースは Gvbc の callTracer を変換したフレームで返った
 
 ## 新機能（2026-12-01）: コントラクトの読み書きをブラウザから（/contract/interact）
