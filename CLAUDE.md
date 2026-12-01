@@ -679,6 +679,13 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - 採掘後の表示は、代役ウォレットに過去の取引のハッシュを返させて確かめた: 過去の `executeTransaction(3)` で「VBCBridgeVault: ThresholdChanged(threshold: 4)」「MultiSigTimelock: Execution(transactionId: 3)」
 - 過去の実行 7 件のガスは 43,891〜95,241 で、ノードの見積もりそのままの上限で内側の呼び出しまで通っている。見積もりは「外側の取引が失敗しない最小のガス」なので、内側の呼び出しがずっと大きい（必要なガスが、外側の失敗時の後始末の約 63 倍を超える。数十万ガス）と「内側はガス切れ・外側は成功」の値になりうる。そのときもイベントに `ExecutionFailure` と出て、ガスの上限を上げてやり直せる
 
+### 本番 TK04 への反映（r41、2026-12-01 15:02、承認あり）
+
+- 9ea812b → c8fea5c。スクリプトは TK04 の `/home/aoi/backup/r41-deploy.sh`（前のビルドは `explorer-next-r40-20261201-150151`。この変更は DB に書かないのでダンプは取っていない）。起動から 26 秒で同期が先端に戻り、エラーなし
+- 本番の画面を、ウェブセキュリティを切らないブラウザ（ページから公開 RPC への読み取りは CORS を通る）と、署名しない代役ウォレットで確かめた: 「Verified · MultiSigTimelock」、Read 16・Write 9、未実行の 7〜9 の中身と「Tried now, this call succeeds.」。owner 3 のアドレスでの `confirmTransaction(7)` は、ウォレットにその 1 件だけを頼む。確認済みの owner 2 のアドレスでは「The call reverted: already confirmed」「… not executable」で、ウォレットには何も頼まない
+- e58c378（ウォレットが断ったとき、ウォレットの言った内容を添える。「An unknown RPC error occurred.」だけでは分からなかった）は push 済みで、TK04 にはまだ入っていない（次の反映で入る）
+- ブリッジのマルチシグをこの画面から使う手順は、vbc-bridge の RUNBOOK §12
+
 ## 修正（2026-12-01）: 外部レビューの 9 件
 
 `main`（158fa4d）への外部レビューで 9 件の指摘を受け、同日に直した。本番 TK04 のデータは読み取りだけで確かめ、実害は出ていなかった（未保存のブロック 0、ガスを使った 39,461 ブロックすべてで取引のガスの合計がブロックと一致、成否不明の取引 0、2^53 以上の NFT の ID 0、どのペアにも取り残された LP なし）。
