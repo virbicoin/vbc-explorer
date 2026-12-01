@@ -19,8 +19,15 @@
 import { formatUnits, toEventSelector } from 'viem';
 import { Block, InternalTransaction, Log, Transaction } from '@/models/index';
 import dbConnect from '@/lib/db';
-import { getCurrencyName, getCurrencySymbol } from '@/lib/config';
-import { getCachedPoolInfo, getLPAddresses, type TokenInfo } from './cache-service';
+import { getCurrencyName, getCurrencySymbol, loadConfig } from '@/lib/config';
+import { measuredBlockTime } from '@/lib/stats';
+import { callContract } from '@/lib/web3/provider';
+import {
+  getCachedPoolInfo,
+  getCachedTokenInfo,
+  getLPAddresses,
+  type TokenInfo,
+} from './cache-service';
 import { ADDRESSES } from './priceUtils';
 
 /** Sync: Uniswap V2 keeps the reserves as uint112, some forks (SimplePairV2) as uint256. */
@@ -315,9 +322,10 @@ export function marketSnapshot(): Promise<MarketSnapshot> {
   return value;
 }
 
-/** Forgets the snapshot (tests). */
+/** Forgets the snapshot and the farms (tests). */
 export function clearMarketCache(): void {
   snapshotCache = null;
+  farmsCache = null;
 }
 
 /** The listed pools among these addresses, in their order (a blacklisted pair is not listed). */
@@ -675,4 +683,93 @@ export async function contractCreatedAt(address: string): Promise<number | null>
     .select('timestamp')
     .lean()) as { timestamp?: number } | null;
   return typeof tx?.timestamp === 'number' ? tx.timestamp : null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Farms
+// ---------------------------------------------------------------------------------------------
+
+const MASTERCHEF_ABI = [
+  'function rewardPerBlock() view returns (uint256)',
+  'function totalAllocPoint() view returns (uint256)',
+  'function poolLength() view returns (uint256)',
+  'function poolInfo(uint256) view returns (address lpToken, uint256 allocPoint, uint256 lastRewardBlock, uint256 accRewardPerShare, uint256 totalStaked)',
+];
+/** Uniswap V2 liquidity tokens have 18 decimals. */
+const LP_DECIMALS = 18;
+const SECONDS_PER_YEAR = 31_536_000;
+const FARMS_MS = 60_000;
+
+export interface FarmApr {
+  pid: number;
+  /** The farm's liquidity token, lowercase. */
+  lpToken: string;
+  /** Percent a year: 0 for a farm without a share of the rewards, null when it is not known. */
+  apr: number | null;
+}
+
+let farmsCache: { at: number; value: Promise<FarmApr[]> } | null = null;
+
+/**
+ * The MasterChef's farms (config.json `dex.masterChef`) and the reward APR of each: the USD value
+ * of what the farm pays in a year (reward per block × its share of the allocation × blocks a year
+ * × the reward token's USD price) over the USD value of the liquidity staked in it (its part of
+ * the pool's liquidity tokens × the pool's TVL), in percent. null when the reward token or the
+ * pool has no USD value, nothing is staked or the block time is unknown. Cached for a minute.
+ *
+ * Until 2026-12 the farm page worked out its own APR in the browser: it valued the reward token
+ * at the native coin's price, a pool without the stablecoin by adding up the two sides' token
+ * counts, and divided by the whole pool's value instead of the staked part.
+ */
+export function farmAprs(): Promise<FarmApr[]> {
+  if (farmsCache && Date.now() - farmsCache.at < FARMS_MS) return farmsCache.value;
+  const value = readFarmAprs();
+  farmsCache = { at: Date.now(), value };
+  value.catch(() => {
+    if (farmsCache?.value === value) farmsCache = null;
+  });
+  return value;
+}
+
+async function readFarmAprs(): Promise<FarmApr[]> {
+  const masterChef = ADDRESSES.MASTERCHEF;
+  if (!masterChef) return [];
+  const reward = ADDRESSES.SECONDARY;
+  const [perBlock, totalAllocPoint, poolLength, rewardToken, rewardUsd, blockTime] =
+    await Promise.all([
+      callContract(MASTERCHEF_ABI, masterChef, 'rewardPerBlock'),
+      callContract(MASTERCHEF_ABI, masterChef, 'totalAllocPoint'),
+      callContract(MASTERCHEF_ABI, masterChef, 'poolLength'),
+      reward ? getCachedTokenInfo(reward) : null,
+      reward ? tokenUsd(reward) : null,
+      // config.json's block time, else the one measured on the stored chain
+      Promise.resolve(loadConfig().network?.blockTime ?? null).then(
+        (configured) => configured ?? measuredBlockTime()
+      ),
+    ]);
+  // what the whole MasterChef pays in a year, in USD
+  const yearlyUsd =
+    rewardToken && rewardUsd !== null && blockTime
+      ? amount(BigInt(perBlock), rewardToken.decimals) * (SECONDS_PER_YEAR / blockTime) * rewardUsd
+      : null;
+  const totalAlloc = Number(totalAllocPoint);
+  const farms: FarmApr[] = [];
+  for (let pid = 0; pid < Number(poolLength); pid++) {
+    const info = await callContract(MASTERCHEF_ABI, masterChef, 'poolInfo', [BigInt(pid)]);
+    const lpToken = String(info.lpToken).toLowerCase();
+    const share = totalAlloc > 0 ? Number(info.allocPoint) / totalAlloc : 0;
+    if (share === 0) {
+      farms.push({ pid, lpToken, apr: 0 });
+      continue;
+    }
+    const pool = await marketPool(lpToken);
+    const staked = BigInt(info.totalStaked);
+    const stakedUsd =
+      pool && pool.tvlUsd !== null && pool.totalSupply > 0n && staked > 0n
+        ? (amount(staked, LP_DECIMALS) / amount(pool.totalSupply, LP_DECIMALS)) * pool.tvlUsd
+        : null;
+    const apr = yearlyUsd !== null && stakedUsd ? ((yearlyUsd * share) / stakedUsd) * 100 : null;
+    farms.push({ pid, lpToken, apr });
+  }
+  return farms;
 }

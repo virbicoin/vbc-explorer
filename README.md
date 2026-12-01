@@ -108,6 +108,9 @@ The explorer includes a built-in decentralized exchange (DEX) with the following
 #### DefiLlama Compatible
 - `/api/dex/defillama`, `/api/dex/defillama/tvl`, `/api/dex/defillama/pools`
 
+#### Farms
+- `/api/dex/farms`: the MasterChef's farms and the reward APR of each (`{ data: [{ pid, lpToken, apr }] }`, percent a year, null when unknown); the farm page shows it
+
 #### Where the figures come from
 Every DEX API (the DEX pages and the three formats above) takes its figures from one calculation,
 `lib/dex/market.ts`. The pools' reserves now are read from the node; their history comes from the

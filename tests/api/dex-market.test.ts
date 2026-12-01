@@ -7,6 +7,8 @@
  * The chain: P1 = WCOIN/USDT (Sync with uint256, as SimplePairV2), P2 = WCOIN/GEM (Sync with
  * uint112, as Uniswap V2), P3 = OTH/XYZ (nothing in it has a USD price). One block every 20 s.
  * Bob sells 10 WCOIN for GEM in block 7990, then Alice sells 100 WCOIN for 0.9 USDT in block 8000.
+ * The MasterChef pays 0.001 GEM a block: 60 % to the P2 farm (10 of its 100 liquidity tokens
+ * staked), 40 % to the P3 farm, nothing to the P1 farm.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import mongoose from 'mongoose';
@@ -25,6 +27,7 @@ const C = vi.hoisted(() => {
   const P2 = pad('a2');
   const P3 = pad('a3');
   const P4 = pad('a4');
+  const MC = pad('c4ef');
   const E18 = 10n ** 18n;
   const token = (address: string, symbol: string, name: string, decimals: number) => ({
     address,
@@ -46,12 +49,19 @@ const C = vi.hoisted(() => {
     [P3]: [OTH, XYZ, 5n * E18, 7n * E18],
     [P4]: [WCOIN, XYZ, 3n * E18, 4n * E18],
   };
+  // the MasterChef's farms: liquidity token, allocation points, staked liquidity tokens
+  const farms: Array<[string, bigint, bigint]> = [
+    [P2, 60n, 10n * E18],
+    [P3, 40n, 5n * E18],
+    [P1, 0n, E18],
+  ];
   const config = {
     currency: { name: 'Coin', symbol: 'COIN', decimals: 18 },
-    network: { name: 'Testnet', slug: 'testnet', chainId: 999 },
+    network: { name: 'Testnet', slug: 'testnet', chainId: 999, blockTime: 20 },
     dex: {
       enabled: true,
       router: pad('7007e7'),
+      masterChef: MC,
       factory: pad('fac'),
       wrappedNative: { address: WCOIN, symbol: 'WCOIN' },
       rewardToken: { address: GEM, symbol: 'GEM' },
@@ -64,7 +74,7 @@ const C = vi.hoisted(() => {
       },
     },
   };
-  return { pad, WCOIN, USDT, GEM, OTH, XYZ, P1, P2, P3, P4, E18, tokens, pools, config };
+  return { pad, WCOIN, USDT, GEM, OTH, XYZ, P1, P2, P3, P4, MC, E18, tokens, pools, farms, config };
 });
 
 vi.mock('@/lib/config', async (original) => ({
@@ -100,7 +110,25 @@ vi.mock('@/lib/dex/cache-service', () => ({
 vi.mock('@/lib/supply', () => ({ calculateTotalSupply: async () => 1_000_000 }));
 vi.mock('@/lib/web3/provider', () => ({
   // the contracts' view functions, as the node would answer them
-  callContract: async (_abi: unknown, address: string, functionName: string) => {
+  callContract: async (
+    _abi: unknown,
+    address: string,
+    functionName: string,
+    args: unknown[] = []
+  ) => {
+    if (address.toLowerCase() === C.MC) {
+      if (functionName === 'rewardPerBlock') return C.E18 / 1000n;
+      if (functionName === 'totalAllocPoint') return 100n;
+      if (functionName === 'poolLength') return BigInt(C.farms.length);
+      if (functionName === 'poolInfo') {
+        const [lpToken, allocPoint, totalStaked] = C.farms[Number(args[0])];
+        return Object.assign([lpToken, allocPoint, 0n, 0n, totalStaked], {
+          lpToken,
+          allocPoint,
+          totalStaked,
+        });
+      }
+    }
     const pool = C.pools[address.toLowerCase()];
     const token = C.tokens[address.toLowerCase()];
     if (pool && functionName === 'getReserves') return [pool[2], pool[3]];
@@ -119,11 +147,13 @@ vi.mock('@/lib/web3/provider', () => ({
 import { Block, InternalTransaction, Log, Transaction } from '@/models/index';
 import {
   clearMarketCache,
+  farmAprs,
   marketPool,
   marketSnapshot,
   poolCandles,
   poolTrades,
   poolWindows,
+  tokenUsd,
   tvlHistory,
 } from '@/lib/dex/market';
 import { GET as chartGet } from '@/app/api/dex/chart/[pair]/route';
@@ -131,6 +161,8 @@ import { GET as cmcSummaryGet } from '@/app/api/dex/cmc/summary/route';
 import { GET as cmcTickerGet } from '@/app/api/dex/cmc/ticker/route';
 import { GET as cmcTradesGet } from '@/app/api/dex/cmc/trades/[pair]/route';
 import { GET as historicalGet } from '@/app/api/dex/defillama/historical/route';
+import { GET as defillamaPoolsGet } from '@/app/api/dex/defillama/pools/route';
+import { GET as farmsGet } from '@/app/api/dex/farms/route';
 import { GET as geckoPoolsGet } from '@/app/api/dex/geckoterminal/pools/route';
 import { GET as geckoTradesGet } from '@/app/api/dex/geckoterminal/trades/[pool]/route';
 import { GET as geckoOhlcvGet } from '@/app/api/dex/geckoterminal/ohlcv/[pool]/route';
@@ -534,5 +566,48 @@ describe('DEX APIs', () => {
     expect(list[1][4]).toBeCloseTo(nativeNow, 12);
     expect(list[1][5]).toBeCloseTo(0.1, 12);
     expect(list[2][4]).toBeCloseTo(nativeNow, 12);
+  });
+});
+
+describe('farms', () => {
+  it("give each farm's reward APR: a year of its rewards over the value staked in it", async () => {
+    const [p2, gemUsd] = await Promise.all([marketPool(P2), tokenUsd(GEM)]);
+    // 0.001 GEM a block, a block every 20 s (config.json), 60 % of the rewards; 10 of the pool's
+    // 100 liquidity tokens are staked
+    const yearlyUsd = 0.001 * (31_536_000 / 20) * gemUsd! * 0.6;
+    const stakedUsd = 0.1 * p2!.tvlUsd!;
+    const farms = await farmAprs();
+    expect(farms.map((farm) => [farm.pid, farm.lpToken])).toEqual([
+      [0, P2],
+      [1, P3],
+      [2, C.P1],
+    ]);
+    expect(farms[0].apr).toBeCloseTo((yearlyUsd / stakedUsd) * 100, 9);
+    expect(farms[0].apr).toBeCloseTo(9.65, 2);
+    // nothing in the P3 pool has a USD price
+    expect(farms[1].apr).toBeNull();
+    // the P1 farm has no share of the rewards
+    expect(farms[2].apr).toBe(0);
+  });
+
+  it('come out of /api/dex/farms; the DefiLlama pools give the same reward APY', async () => {
+    const farms = await farmAprs();
+    const response = await farmsGet(
+      new NextRequest('https://explorer.example/api/dex/farms', {
+        headers: { 'x-client-ip': '203.0.113.10' },
+      })
+    );
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toEqual(farms);
+
+    const { data } = await (await defillamaPoolsGet()).json();
+    const reward = new Map(
+      (data as Array<{ pool: string; apyReward: number | null }>).map((pool) => [
+        pool.pool,
+        pool.apyReward,
+      ])
+    );
+    expect(reward.get(`testnet-${P2}`)).toBeCloseTo(farms[0].apr!, 9);
+    expect(reward.get(`testnet-${C.P1}`)).toBe(0);
   });
 });
