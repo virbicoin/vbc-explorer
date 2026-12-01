@@ -8,6 +8,8 @@ import {
   encodeErrorResult,
   encodeEventTopics,
   parseAbi,
+  UnknownRpcError,
+  UserRejectedRequestError,
   type AbiFunction,
   type AbiParameter,
 } from 'viem';
@@ -313,6 +315,19 @@ describe('failureText', () => {
       'short'
     );
     expect(failureText('text')).toBe('text');
+  });
+
+  it('adds what the wallet said to a message of viem that leaves it out', () => {
+    expect(failureText(new UnknownRpcError(new Error('the wallet is locked')))).toBe(
+      'An unknown RPC error occurred. (the wallet is locked)'
+    );
+    expect(
+      failureText(new UserRejectedRequestError(new Error('User denied transaction signature.')))
+    ).toBe('User rejected the request. (User denied transaction signature.)');
+    // nothing is repeated
+    expect(
+      failureText({ shortMessage: 'the wallet is locked', details: 'the wallet is locked' })
+    ).toBe('the wallet is locked');
   });
 });
 

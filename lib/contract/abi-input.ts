@@ -245,7 +245,8 @@ const REVERT_ERRORS = parseAbi(['error Error(string)', 'error Panic(uint256)']);
  * Why a call failed, as text for the page. The revert data in the node's answer is read here, with
  * the errors of `abi`: a Geth-family node answers it as hex, an OpenEthereum-family node answers
  * `VM execution error.` with `Reverted 0x…` (or the fault of the VM) as data, which viem reports
- * as a request that failed. Without such data it is the message of the error.
+ * as a request that failed. Without such data it is the message of the error, with what the wallet
+ * or the node said where viem's own message leaves it out ("An unknown RPC error occurred.").
  */
 export function failureText(error: unknown, abi: Abi = []): string {
   type Link = { code?: unknown; data?: unknown; cause?: unknown };
@@ -268,8 +269,7 @@ export function failureText(error: unknown, abi: Abi = []): string {
       if (reverted[1]) return 'The call reverted';
     }
   }
-  return (
-    (error as { shortMessage?: string } | undefined)?.shortMessage ||
-    (error instanceof Error ? error.message : String(error))
-  );
+  const { shortMessage, details } = (error ?? {}) as { shortMessage?: string; details?: string };
+  const text = shortMessage || (error instanceof Error ? error.message : String(error));
+  return details && !text.includes(details) ? `${text} (${details})` : text;
 }
