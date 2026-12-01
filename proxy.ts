@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { getFeatures } from '@/lib/config';
 import { FEATURE_NAMES, featureOfPath, type Feature } from '@/lib/features';
+import { getTrustedIpHeaderName } from '@/lib/security/validation';
 
 /**
  * Security Proxy
@@ -33,12 +34,26 @@ export async function proxy(request: NextRequest) {
           // the type check connects to MongoDB, so a slow or unreachable DB
           // must not be allowed to hang the /address page. On timeout we abort
           // and fall through to render the page normally (no redirect).
-          const baseUrl = request.nextUrl.origin;
+          //
+          // The API is asked on this same server over plain HTTP. request.nextUrl
+          // has the server's own host and port with the visitor's protocol (https,
+          // from the proxy's X-Forwarded-Proto), and `next start` does not speak
+          // TLS: until 2026-12 every check failed ("wrong version number") and no
+          // address was redirected. The visitor's IP header goes along, so the
+          // check counts against the visitor's rate limit, not the shared one of
+          // unknown IPs.
+          const self = new URL(request.nextUrl.origin);
+          self.protocol = 'http:';
+          const ipHeader = getTrustedIpHeaderName();
+          const clientIp = request.headers.get(ipHeader);
           const controller = new AbortController();
           const timeout = setTimeout(() => controller.abort(), 2000);
           try {
-            const typeResponse = await fetch(`${baseUrl}/api/address/${address}/type`, {
-              headers: { Accept: 'application/json' },
+            const typeResponse = await fetch(`${self.origin}/api/address/${address}/type`, {
+              headers: {
+                Accept: 'application/json',
+                ...(clientIp ? { [ipHeader]: clientIp } : {}),
+              },
               signal: controller.signal,
             });
 

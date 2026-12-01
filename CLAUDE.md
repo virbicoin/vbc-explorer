@@ -691,8 +691,25 @@ DEX に続いて、DEX 以外で作った値を出していた箇所を直した
 - **秒数を決め打ちしない。分からないときは出さない**: ファームの APR は null（「--」）、報酬のカウントダウンは残りブロック数だけ、ブリッジ画面は予告済みのルールをすべて当てはめ（1 時間先がどのブロックか分からないので）、時期を書かない、DefiLlama の報酬 APY は null、v2 stats の `average_block_time` は null（ノードが答えなければ `gas_prices` も null。1 gwei にしない）、Etherscan 形式の `getblockcountdown` はエラー
 - `/stats` の報酬のカウントダウンは上の長期の値を使う。ホームの「Avg Block Time」（直近 100 ブロック）は 11.8〜15.3 秒と揺れ、数十万ブロック先の時刻が数十日ずれる（vbc-stats は 200,000 ブロック、virbicoin.com は 100,000 ブロックの平均を使う）
 - 本番 TK04 の config.json は `network.blockTime: 13`（変えていない。運営者の値が優先）
-- 残っている問題（未修正）: ファーム画面の APR（`hooks/useFarming.ts`）は報酬トークンをコインの価格で評価し、安定通貨のないプールの TVL を両側の枚数の和にしている（VBCG は約 1.7 VBC）。DefiLlama の pools は `lib/dex/market.ts` で正しく出している
+- ファーム画面の APR は同じ日の次の修正（「修正（2026-12-02）: ファームの APR はサーバーの 1 か所で・アドレスの転送」）でサーバーの計算に替えた
 - テスト: `tests/api/chain-stats.test.ts`（測定・クライアント設定・DB 障害）、`tests/api/v2-blocks-stats.test.ts`、`tests/lib/farming-config.test.ts`
+
+## 修正（2026-12-02）: ファームの APR はサーバーの 1 か所で・アドレスの転送
+
+ユーザーの指示（「修正してください」。r46 の反映のときに見つけた 2 件）。
+
+### ファームの APR
+- それまでファーム画面（`hooks/useFarming.ts`）がブラウザで APR を計算していた。報酬トークン（VBCG、約 1.7 VBC）をコインの価格で評価し、安定通貨のないプールの価値を両側の枚数の和にし、ステークされた分ではなくプール全体の価値で割っていた。報酬トークンの価格を 180 行かけて求めていたが APR には使っておらず、安定通貨は記号で探し、config.json の固定価格（`dex.rewardToken.priceUSD`）を予備にしていた
+- **APR は `farmAprs()`（`lib/dex/market.ts`）だけが計算する**: 1 年の報酬（1 ブロックの報酬 × 配分の割合 × 1 年のブロック数 × 報酬トークンの USD 価格）÷ ステークされた流動性の USD 価値（流動性トークンのうちステークされた割合 × プールの TVL）。ブロック数は config.json の `network.blockTime`、なければ `measuredBlockTime()`。報酬トークンやプールに USD 価値がない・ステークがない・ブロック時間が分からないときは null（画面は「--」）、配分のないファームは 0。1 分キャッシュ
+- 画面は `GET /api/dex/farms`（`{ data: [{ pid, lpToken, apr }] }`）を読み、流動性トークンのアドレスで結び付ける。DefiLlama の pools の `apyReward` も同じ値（MasterChef が読めないときは、0 ではなく null）
+- `config/farming.ts` は、どこからも使われていなかった定義（`FARMING_CONFIG`・`createFarmingConfig`・ゼロアドレスの `REWARD_TOKEN_ADDRESS` など）と、1 年のブロック数の関数を消した。`useFarming.ts` は 1,120 行 → 約 770 行
+- テスト: `tests/api/dex-market.test.ts`（MasterChef の偽装。APR の式、USD 価値のないプールは null、配分のないファームは 0、`/api/dex/farms` と DefiLlama の pools が同じ値）
+
+### アドレスの転送（`/address/…` → `/contract/…`・`/token/…`）
+- **本番では一度も転送されていなかった。** `proxy.ts` は判定 API（`/api/address/[address]/type`）に `request.nextUrl.origin` で問い合わせていたが、nginx の後ろではこれが訪問者のプロトコルとサーバー自身のホスト・ポート（`https://localhost:3000`）になり、TLS を話さない `next start` との接続が「wrong version number」で失敗していた（r45 で `console.error` が消えなくなって見えた。12-02 は 0 時から 2 時半までに 214 件）。判定 API も、本番にない `contracts`（小文字）コレクションの、存在しない `isContract` を見ていて、コントラクトは常に `wallet` だった
+- 直し方: proxy は同じサーバーに **http で**問い合わせ、訪問者の IP のヘッダー（`TRUSTED_IP_HEADER`、既定 `x-client-ip`）を付ける（付けないと全員が `unknown` の枠、1 分に 10 回に数えられる）。判定 API はモデルで読む: `tokens` にあればトークン（LP も。トークンのページは LP も扱う）、`Contract` にあるか `Account.type` が 1 ならコントラクト、どちらも `no-code` の記録は除く
+- テスト: `tests/api/address-type.test.ts`（判定の振り分け、proxy が `http://localhost:3000` に IP 付きで問い合わせて 307 で転送すること、判定できないときはページを出すこと）
+- TK01 での再現: nginx と同じ `X-Forwarded-Proto: https` を付けて `/address/<検証済みのコントラクト>` を開くと、直す前は 200（転送なし）でエラーログに「Proxy redirect error」
 
 ## 修正（2026-12-01）: DEX の市場データを 1 か所に
 
@@ -1067,7 +1084,7 @@ Next.js を 16.4.6 に更新（16.4.4 以下に中程度の勧告 7 件）。`np
 
 ### アドレスタイプによるリダイレクト
 - `/address/[address]` は、アドレスタイプに応じて `/contract/` または `/token/` へ自動リダイレクト
-- 軽量なタイプ判定 API を用いて `proxy.ts` で実装
+- 軽量なタイプ判定 API を用いて `proxy.ts` で実装（2026-12-02 まで本番では動いていなかった。「修正（2026-12-02）: ファームの APR はサーバーの 1 か所で・アドレスの転送」）
 - API エンドポイント: `GET /api/address/[address]/type` は `{ type: 'token' | 'contract' | 'wallet' }` を返す
 
 ### ガストラッカー
@@ -1239,6 +1256,7 @@ const total = data.meta?.pagination?.total ?? data.total ?? 0;
 - `GET /api/dex/tokens` - トークン一覧
 - `GET /api/dex/chart/[pair]` - 価格チャートデータ
 - `GET /api/dex/external-price` - ネイティブコインの価格（出どころ付き。VBC は DEX）と DEX の TVL
+- `GET /api/dex/farms` - MasterChef のファームと報酬の APR（`farmAprs()`。ファーム画面が読む）
 
 ### DEX API - GeckoTerminal 互換（フル V2 API）
 どのエンドポイントも、アドレスパラメータを viem の `isAddress()` で検証し、クエリパラメータをサニタイズします。

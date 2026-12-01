@@ -1,11 +1,20 @@
 import { NextResponse } from 'next/server';
-import getDb from '@/lib/db';
+import { Account, Contract, Token, connectDB } from '@/models/index';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-// Lightweight API to check address type (contract, token, or wallet)
+const CACHE = { 'Cache-Control': 'public, max-age=60' };
+
+/**
+ * Lightweight API to check an address's type: `token` (a registered token), `contract` (a stored
+ * contract, or an account the richlist saw with code) or `wallet`. proxy.ts redirects
+ * /address/<address> to /token/ or /contract/ by it. Records flagged `no-code` (addresses without
+ * code that an old register API stored) are not tokens or contracts. Until 2026-12 the contract
+ * check read a `contracts` collection that does not exist (the models' is `Contract`), so no
+ * contract was found.
+ */
 export async function GET(request: Request, { params }: { params: Promise<{ address: string }> }) {
   const limited = enforceRateLimit(request, 'api');
   if (limited) return limited;
@@ -18,52 +27,24 @@ export async function GET(request: Request, { params }: { params: Promise<{ addr
     }
 
     const normalizedAddress = address.toLowerCase();
-    const db = await getDb();
-
-    // Check if it's a registered token first (fastest check)
-    const token = await db
-      .collection('tokens')
-      .findOne({ address: normalizedAddress }, { projection: { type: 1 } });
+    await connectDB();
+    const withCode = { address: normalizedAddress, hiddenReason: { $ne: 'no-code' } };
+    const [token, contract, account] = await Promise.all([
+      Token.findOne(withCode).select('type').lean(),
+      Contract.exists(withCode),
+      Account.exists({ address: normalizedAddress, type: 1 }),
+    ]);
 
     if (token) {
-      const tokenType = token.type || 'VRC-20';
-      if (['VRC-20', 'VRC-721', 'VRC-1155', 'ERC20', 'ERC721', 'ERC1155'].includes(tokenType)) {
-        return NextResponse.json(
-          { type: 'token', tokenType },
-          {
-            headers: {
-              'Cache-Control': 'public, max-age=60',
-            },
-          }
-        );
-      }
-    }
-
-    // Check if it's a contract
-    const contract = await db
-      .collection('contracts')
-      .findOne({ address: normalizedAddress }, { projection: { isContract: 1, type: 1 } });
-
-    if (contract?.isContract) {
       return NextResponse.json(
-        { type: 'contract', contractType: contract.type },
-        {
-          headers: {
-            'Cache-Control': 'public, max-age=60',
-          },
-        }
+        { type: 'token', tokenType: (token as { type?: string }).type || 'VRC-20' },
+        { headers: CACHE }
       );
     }
-
-    // It's a regular wallet address
-    return NextResponse.json(
-      { type: 'wallet' },
-      {
-        headers: {
-          'Cache-Control': 'public, max-age=60',
-        },
-      }
-    );
+    if (contract || account) {
+      return NextResponse.json({ type: 'contract' }, { headers: CACHE });
+    }
+    return NextResponse.json({ type: 'wallet' }, { headers: CACHE });
   } catch (error) {
     console.error('Error checking address type:', error);
     return NextResponse.json({ type: 'unknown' }, { status: 500 });
