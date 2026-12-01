@@ -11,6 +11,7 @@ import {
 } from '@heroicons/react/24/outline';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
+import { EVM_VERSIONS } from '@/lib/contract/solc-utils';
 
 interface VerificationResult {
   verified: boolean;
@@ -299,21 +300,11 @@ const LICENSE_TYPES = [
   { value: 'UNLICENSED', label: 'Unlicensed' },
 ];
 
-// A chain may run an older rule set than the newest compiler targets, so the older targets must be
-// selectable to verify contracts built for them. '' leaves the choice to the compiler; the
+// The EVM versions of lib/contract/solc-utils.ts. '' leaves the choice to the compiler; the
 // preselected value is config.json compiler.defaultEvmVersion when set.
-const EVM_VERSIONS = [
+const EVM_VERSION_OPTIONS = [
   { value: '', label: 'default (compiler)' },
-  { value: 'prague', label: 'prague' },
-  { value: 'cancun', label: 'cancun' },
-  { value: 'shanghai', label: 'shanghai' },
-  { value: 'paris', label: 'paris' },
-  { value: 'london', label: 'london' },
-  { value: 'berlin', label: 'berlin' },
-  { value: 'istanbul', label: 'istanbul' },
-  { value: 'petersburg', label: 'petersburg' },
-  { value: 'constantinople', label: 'constantinople' },
-  { value: 'byzantium', label: 'byzantium' },
+  ...EVM_VERSIONS.map((version) => ({ value: version, label: version })),
 ];
 
 function useInitFormData(setFormData: React.Dispatch<React.SetStateAction<FormData>>) {
@@ -690,7 +681,7 @@ function ContractVerifyPageInner() {
                       className="w-full px-4 py-3 bg-gray-700 border border-gray-600 rounded-lg text-gray-100 focus:outline-none focus:ring-2 focus:ring-purple-500"
                       disabled={isLoading}
                     >
-                      {EVM_VERSIONS.map((v) => (
+                      {EVM_VERSION_OPTIONS.map((v) => (
                         <option key={v.value} value={v.value}>
                           {v.label}
                         </option>

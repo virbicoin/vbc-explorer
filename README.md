@@ -1468,7 +1468,9 @@ curl "https://explorer.example.com/api?module=token&action=tokenlist&page=1&offs
 | Action | Description | Parameters |
 |--------|-------------|------------|
 | `ethsupply` / `coinsupply` | Get total coin supply (wei) | - |
+| `ethsupply2` | The supply (`EthSupply`), the fees burned under EIP-1559 (`BurntFees`: base fee × gas of every stored block that has one, `"0"` before London), and `Eth2Staking` / `WithdrawnTotal` (`"0"` on a chain without beacon withdrawals, null on one with them: they are not indexed) | - |
 | `tokensupply` | Get token total supply | `contractaddress` |
+| `tokensupplyhistory` | A token's `totalSupply()` at a block (needs an archive node for old blocks) | `contractaddress`, `blockno` |
 | `ethprice` | Latest stored coin price with Etherscan's field names (`ethusd`, `ethbtc`) | - |
 | `coinprice` | The same price with Blockscout's field names (`coin_usd`, `coin_btc`) | - |
 | `chainsize` | Get chain size statistics | - |
@@ -1495,6 +1497,7 @@ curl "https://explorer.example.com/api?module=stats&action=dailytx&startdate=202
 | Action | Description | Parameters |
 |--------|-------------|------------|
 | `gasoracle` | Gas price tiers in gwei from the latest transactions (`SafeGasPrice`, `ProposeGasPrice`, `FastGasPrice`), `LastBlock`, `gasUsedRatio` | - |
+| `gasestimate` | Seconds until a transaction paying `gasprice` (wei) is expected in a block: the average block time when the price is at least the node's `eth_gasPrice`; a lower price is refused (`message: "Gas price too low"`) | `gasprice` |
 
 ```bash
 curl "https://explorer.example.com/api?module=gastracker&action=gasoracle"
@@ -1632,16 +1635,22 @@ curl "https://explorer.example.com/api?module=proxy&action=eth_estimateGas&to=0x
 
 `/api/v2/` answers with Blockscout's current field names (older names are kept next to them for existing clients). Lists return 50 rows per page; `next_page_params` can be sent back as the query of the next request as it is.
 
+An Etherscan-style request may name the chain with `chainid` (Etherscan's API v2 does): another chain id is refused (`message: "Unsupported chainid"`) instead of being answered with this chain's data.
+
 | Area | Routes |
 |------|--------|
 | Home page | `main-page/blocks` (4 newest, an array), `main-page/transactions` (6 newest, an array), `main-page/indexing-status` |
+| Settings and health | `config/backend-version` (this explorer's version), `config/json-rpc-url` (the public RPC for wallets), `smart-contracts/verification/config` (solc releases, EVM versions, license numbers, the two verification routes), `/api/health` (200 while the node answers and the newest stored block is under five minutes old, else 503 with the reason) |
 | Stats | `stats`, `stats/charts/transactions` (per UTC day, the 31 days before today), `stats/charts/market` (last stored USD quote of each day, 30 days, and `available_supply`) |
 | Blocks | `blocks` (`type=uncle` and `type=reorg` are empty: only consensus blocks are stored), `blocks/{numberOrHash}`, `…/transactions`, `…/internal-transactions` |
-| Transactions | `transactions`, `transactions/{hash}`, `…/token-transfers`, `…/logs`, `…/internal-transactions`, `internal-transactions`, `token-transfers` (the chain's, newest first; `type=ERC-20,ERC-721,ERC-1155`) |
-| Addresses | `addresses/{hash}`, `…/transactions`, `…/token-transfers`, `…/internal-transactions`, `…/logs` (`topic=`), `…/tokens`, `…/token-balances`, `…/counters`, `…/tabs-counters` (each capped at 51, as on Blockscout), `…/blocks-validated`, `…/coin-balance-history`, `…/coin-balance-history-by-day` (`days=`, at most 90) |
-| Tokens | `tokens`, `tokens/{hash}`, `…/holders`, `…/transfers`, `…/counters`, `…/instances`, `…/instances/{id}` |
+| Transactions | `transactions`, `transactions/{hash}`, `…/token-transfers`, `…/logs`, `…/internal-transactions`, `…/raw-trace` (the node's call trace; needs the trace source of the internal transactions, 30 a minute), `transactions/stats` (the last 24 hours and the node's pool), `internal-transactions`, `token-transfers` (the chain's, newest first; `type=ERC-20,ERC-721,ERC-1155`) |
+| Withdrawals | `withdrawals`, `withdrawals/counters`, `blocks/{numberOrHash}/withdrawals`, `addresses/{hash}/withdrawals`: none on a chain without beacon withdrawals; on a chain with them the block's list is read from the node and the others answer 501 (not indexed) |
+| Addresses | `addresses` (the largest coin balances, from the richlist's balances, with `total_supply` and `exchange_rate`; 404 without the richlist), `addresses/{hash}`, `…/transactions`, `…/token-transfers`, `…/internal-transactions`, `…/logs` (`topic=`), `…/tokens`, `…/token-balances`, `…/counters`, `…/tabs-counters` (each capped at 51, as on Blockscout), `…/blocks-validated`, `…/coin-balance-history`, `…/coin-balance-history-by-day` (`days=`, at most 90), `…/nft` and `…/nft/collections` (the NFTs the address holds now, `type=ERC-721,ERC-1155`; a collection lists its first nine instances) |
+| Tokens | `tokens`, `tokens/{hash}`, `…/holders`, `…/transfers`, `…/counters`, `…/instances`, `…/instances/{id}`, `…/instances/{id}/transfers`, `…/instances/{id}/transfers-count`, `…/instances/{id}/holders` (every holder of a VRC-1155 id; the owner of a VRC-721 id, where Blockscout lists nobody) |
 | Contracts | `smart-contracts`, `smart-contracts/counters`, `smart-contracts/{hash}`, verification via `flattened-code` and `standard-input` |
-| Search | `search`, `search/check-redirect` |
+| Search | `search`, `search/quick` (the same results as one array), `search/check-redirect`; a name searches tokens and verified contracts |
+
+Transaction objects name the function called (`method`): from the ABI when the called contract is verified here (then `decoded_input` carries the arguments), else from a short list of standard functions (token transfers, approvals, wrapped coins, Uniswap V2 routers), else the four-byte selector. `transaction_types` lists `token_transfer` when the transaction moved tokens, `contract_creation` / `token_creation`, `contract_call`, and `coin_transfer` when it carried value. Token transfer objects carry their block hash and the function of their transaction; token objects carry the icon every API gives the token.
 
 Block objects carry what the explorer can derive, as Blockscout does on PoW chains:
 

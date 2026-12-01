@@ -22,6 +22,10 @@ import {
 import { publicClient } from '@/lib/api/blockscout/shared';
 import { GET, POST } from '@/app/api/route';
 import { parseRewardSchedule } from '@/lib/reward-schedule';
+import { getChainId } from '@/lib/config';
+import { clearSupplyCache } from '@/lib/supply';
+import { resetWithdrawalsCheck } from '@/lib/api/v2/common';
+import { apiCache } from '@/lib/cache';
 
 // Block rewards come from config.json; pin a flat 2-coin schedule for the mined-block actions
 const REWARDS = parseRewardSchedule({ blockReward: { '0': '2' } });
@@ -966,6 +970,97 @@ describe('further account, token, stats and contract actions', () => {
       status: '1',
       message: 'OK',
       result: `The proxy's (${proxy}) implementation contract is found at ${implementation} and is successfully updated.`,
+    });
+  });
+});
+
+describe('chainid, gas estimate, token supply history, ethsupply2', () => {
+  beforeEach(() => {
+    resetWithdrawalsCheck();
+    clearSupplyCache();
+    apiCache.clear();
+  });
+
+  it("answers for this chain's chainid and refuses another one (Etherscan API v2)", async () => {
+    nodeAnswers({ eth_blockNumber: '0xa' });
+    const ours = await api(`module=stats&action=ethsupply&chainid=${getChainId()}`);
+    expect(ours.body.status).toBe('1');
+    const other = await api(`module=stats&action=ethsupply&chainid=${getChainId() + 1}`);
+    expect(other.body).toEqual({
+      status: '0',
+      message: 'Unsupported chainid',
+      result: `Missing or unsupported chainid parameter: this API serves chainid ${getChainId()}`,
+    });
+    // a verification sent with another chain id is not even read
+    ipCounter += 1;
+    const request = new NextRequest(`https://explorer.example/api?chainid=${getChainId() + 1}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        'x-client-ip': `198.51.202.${ipCounter % 250}`,
+      },
+      body: new URLSearchParams({ module: 'contract', action: 'verifysourcecode' }).toString(),
+    });
+    expect((await (await POST(request, undefined)).json()).message).toBe('Unsupported chainid');
+  });
+
+  it('gasestimate: the average block time for a price the node accepts, nothing for a lower one', async () => {
+    nodeAnswers({ eth_gasPrice: '0x3b9aca00' });
+    expect((await api('module=gastracker&action=gasestimate&gasprice=2000000000')).body).toEqual({
+      status: '1',
+      message: 'OK',
+      result: String(BLOCK_TIME),
+    });
+    const low = await api('module=gastracker&action=gasestimate&gasprice=1');
+    expect(low.body).toMatchObject({ status: '0', message: 'Gas price too low' });
+    expect(low.body.result).toContain('1000000000 wei');
+    expect((await api('module=gastracker&action=gasestimate&gasprice=abc')).body).toMatchObject({
+      status: '0',
+      message: 'Invalid gasprice',
+    });
+    expect((await api('module=gastracker&action=gasestimate')).body.status).toBe('0');
+  });
+
+  it("tokensupplyhistory asks the token's totalSupply at the block", async () => {
+    const node = nodeAnswers({ eth_call: `0x${1234n.toString(16).padStart(64, '0')}` });
+    const { body } = await api(
+      `module=stats&action=tokensupplyhistory&contractaddress=${FUNGIBLE}&blockno=5`
+    );
+    expect(body).toEqual({ status: '1', message: 'OK', result: '1234' });
+    expect(node).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'eth_call',
+        params: [{ to: FUNGIBLE, data: '0x18160ddd' }, '0x5'],
+      })
+    );
+    expect(
+      (await api(`module=stats&action=tokensupplyhistory&contractaddress=${FUNGIBLE}`)).body.status
+    ).toBe('0');
+  });
+
+  it('ethsupply2: the supply, no burnt fees before London, and 0 beacon fields without withdrawals', async () => {
+    nodeAnswers({ eth_blockNumber: '0xa', eth_getBlockByNumber: { number: '0xa' } });
+    const plain = (await api('module=stats&action=ethsupply')).body.result;
+    const { body } = await api('module=stats&action=ethsupply2');
+    expect(body).toEqual({
+      status: '1',
+      message: 'OK',
+      result: { EthSupply: plain, Eth2Staking: '0', BurntFees: '0', WithdrawnTotal: '0' },
+    });
+  });
+
+  it('ethsupply2: the burnt base fees of a London chain; beacon fields unknown with withdrawals', async () => {
+    await Block.collection.updateMany({ number: { $gte: 9 } }, [{ $set: { baseFeePerGas: '7' } }]);
+    nodeAnswers({
+      eth_blockNumber: '0xa',
+      eth_getBlockByNumber: { number: '0xa', withdrawalsRoot: `0x${'0'.repeat(64)}` },
+    });
+    const { body } = await api('module=stats&action=ethsupply2');
+    // blocks 9 and 10: 2,000,000 gas at a base fee of 7 wei each
+    expect(body.result).toMatchObject({
+      BurntFees: '28000000',
+      Eth2Staking: null,
+      WithdrawnTotal: null,
     });
   });
 });

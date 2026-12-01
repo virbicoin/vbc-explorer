@@ -61,6 +61,23 @@ export const SOLC_RELEASES: Record<string, string> = {
 };
 
 /** Newest release in SOLC_RELEASES (default when a client sends no compiler version). */
+/**
+ * EVM versions a contract can be verified for, newest first (solc's `evmVersion` names). A chain may
+ * run an older rule set than the newest compiler targets, so the older targets must be selectable.
+ */
+export const EVM_VERSIONS = [
+  'prague',
+  'cancun',
+  'shanghai',
+  'paris',
+  'london',
+  'berlin',
+  'istanbul',
+  'petersburg',
+  'constantinople',
+  'byzantium',
+] as const;
+
 export const LATEST_KNOWN_SOLC_VERSION = Object.keys(SOLC_RELEASES)[0];
 
 /**

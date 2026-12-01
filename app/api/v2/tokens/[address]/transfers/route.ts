@@ -6,7 +6,7 @@ import {
   json,
   loadAddressFacts,
   paginate,
-  tokenTransferItem,
+  tokenTransferItems,
   v2Page,
   v2Route,
 } from '@/lib/api/v2/common';
@@ -38,7 +38,7 @@ export async function GET(
     const facts = await loadAddressFacts(items.flatMap((transfer) => [transfer.from, transfer.to]));
 
     return json({
-      items: items.map((transfer) => tokenTransferItem(transfer, token, facts)),
+      items: await tokenTransferItems(items, () => token, facts),
       next_page_params,
     });
   });

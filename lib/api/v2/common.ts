@@ -14,10 +14,11 @@ import {
   InternalTransaction,
   ScanProgress,
   Token,
+  TokenTransfer,
   Transaction,
 } from '@/models/index';
 import { getSecurityHeaders, sanitizeHash, validatePagination } from '@/lib/security';
-import { getRewardSchedule } from '@/lib/config';
+import { getRewardSchedule, tokenLogoUrl } from '@/lib/config';
 import { minerRewardWei, transactionFeesWei } from '@/lib/reward-schedule';
 import { rejectDeepPagination } from '@/lib/security/pagination';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
@@ -25,6 +26,7 @@ import { getClient } from '@/lib/web3/provider';
 import { ercTokenType } from '@/lib/api/token-standard';
 import { fullCompilerVersion } from '@/lib/contract/solc-utils';
 import { transactionOutcome } from '@/lib/transaction-utils';
+import { decodeCalls, type DecodedCall } from './methods';
 
 /** Rows per page, as on Blockscout. */
 export const PAGE_SIZE = 50;
@@ -200,21 +202,29 @@ export function addressParam(
 // Tokens
 // ============================================
 
-/** Blockscout token object from a `tokens` document (or for a token without one). */
+/**
+ * Blockscout token object from a `tokens` document (or for a token without one). The icon is the
+ * one every API gives for the contract (tokenLogoUrl(): the configured icon, else the token's own
+ * logo); a token hidden as spam has none.
+ */
 export function tokenInfo(address: unknown, token?: Doc | null) {
   const hash = String(address).toLowerCase();
   const holders = token ? String(token.holders ?? 0) : null;
   return {
     address_hash: hash,
     circulating_market_cap: null,
+    circulating_supply: null,
     decimals: token ? String(token.decimals ?? 18) : null,
     exchange_rate: null,
     holders_count: holders,
-    icon_url: null,
+    icon_url: token?.hidden ? null : tokenLogoUrl(hash, (token?.logoUrl as string | null) ?? null),
     name: token && !token.hidden ? (token.name as string) || null : null,
+    new_ui_multiplier: null,
     symbol: token && !token.hidden ? (token.symbol as string) || null : null,
     total_supply: (token?.totalSupply as string | undefined) ?? null,
     type: ercTokenType(token?.type as string | undefined),
+    ui_multiplier: null,
+    ui_multiplier_effective_at: null,
     volume_24h: null,
     reputation: 'ok',
     // names used by older Blockscout versions, kept for clients that read either
@@ -252,6 +262,31 @@ export function tokenTypeFilter(types: string | null): Doc | null {
 
 const isoTime = (seconds: unknown) =>
   typeof seconds === 'number' && seconds > 0 ? new Date(seconds * 1000).toISOString() : null;
+
+let withdrawalsSeen: { at: number; value: boolean } | null = null;
+
+/**
+ * Whether the chain pays out beacon withdrawals (the node's newest block has a withdrawals root or
+ * list), asked once every 10 minutes. On a chain without them the withdrawal lists are empty for
+ * certain; on one with them this explorer has not indexed them.
+ */
+export async function chainHasWithdrawals(): Promise<boolean> {
+  if (withdrawalsSeen && Date.now() - withdrawalsSeen.at < 10 * 60 * 1000) {
+    return withdrawalsSeen.value;
+  }
+  const block = (await getClient().request({
+    method: 'eth_getBlockByNumber',
+    params: ['latest', false],
+  } as never)) as { withdrawalsRoot?: unknown; withdrawals?: unknown } | null;
+  const value = Boolean(block && (block.withdrawalsRoot || Array.isArray(block.withdrawals)));
+  withdrawalsSeen = { at: Date.now(), value };
+  return value;
+}
+
+/** Forgets what chainHasWithdrawals() learned (tests). */
+export function resetWithdrawalsCheck(): void {
+  withdrawalsSeen = null;
+}
 
 /** Height of the newest stored block, for `confirmations`. */
 export async function headNumber(): Promise<number> {
@@ -319,13 +354,63 @@ export async function internalIndexHead(): Promise<number> {
  * objects, internal error flags and missing timestamps are loaded for the whole page.
  */
 export async function transactionItems(txs: Doc[], head?: number) {
-  const [facts, internalErrors, tip] = await Promise.all([
+  const hashes = txs.map((tx) => String(tx.hash).toLowerCase());
+  const created = txs.map((tx) => tx.creates).filter((address) => typeof address === 'string');
+  const [facts, internalErrors, tip, decoded, withTransfers, createdTokens] = await Promise.all([
     loadAddressFacts(txs.flatMap((tx) => [tx.from, tx.to, tx.creates])),
     internalErrorFlags(txs),
     head ?? headNumber(),
+    decodeCalls(txs),
+    hashes.length > 0
+      ? (TokenTransfer.distinct('transactionHash', { transactionHash: { $in: hashes } }) as Promise<
+          string[]
+        >)
+      : Promise.resolve([] as string[]),
+    created.length > 0
+      ? (Token.distinct('address', { address: { $in: created } }) as Promise<string[]>)
+      : Promise.resolve([] as string[]),
     fillTimestamps(txs),
   ]);
-  return txs.map((tx) => transactionItem(tx, tip, facts, internalErrors));
+  const transfers = new Set(withTransfers);
+  const tokens = new Set(createdTokens);
+  return txs.map((tx, index) =>
+    transactionItem(tx, tip, facts, internalErrors, {
+      decoded: decoded[index],
+      hasTokenTransfers: transfers.has(hashes[index]),
+      createsToken: typeof tx.creates === 'string' && tokens.has(tx.creates),
+    })
+  );
+}
+
+/** What transactionItems() loads for a page besides the document itself. */
+export interface TransactionExtras {
+  decoded?: DecodedCall;
+  hasTokenTransfers?: boolean;
+  createsToken?: boolean;
+}
+
+/**
+ * Blockscout `transaction_types`, in its order: token_transfer (the transaction moved tokens),
+ * contract_creation / token_creation, contract_call, coin_transfer (it carried value, or it is a
+ * plain transfer).
+ */
+function transactionTypes(tx: Doc, input: string, extras: TransactionExtras): string[] {
+  const types: string[] = [];
+  if (extras.hasTokenTransfers) types.push('token_transfer');
+  if (tx.creates) {
+    types.push('contract_creation');
+    if (extras.createsToken) types.push('token_creation');
+  } else if (input.length > 2) {
+    types.push('contract_call');
+  }
+  let value: bigint;
+  try {
+    value = BigInt(String(tx.value ?? '0'));
+  } catch {
+    value = 0n;
+  }
+  if (value > 0n || types.length === 0) types.push('coin_transfer');
+  return types;
 }
 
 /** Blockscout transaction object from a `Transaction` document. */
@@ -333,16 +418,13 @@ export function transactionItem(
   tx: Doc,
   head: number,
   facts?: Map<string, AddressFacts>,
-  internalErrors?: Map<string, boolean | null>
+  internalErrors?: Map<string, boolean | null>,
+  extras: TransactionExtras = {}
 ) {
   const internalError = internalErrors?.get(String(tx.hash).toLowerCase()) ?? null;
   const input = typeof tx.input === 'string' && tx.input ? tx.input : '0x';
   const height = Number(tx.blockNumber);
-  const types = tx.creates
-    ? ['contract_creation']
-    : input.length > 2
-      ? ['contract_call']
-      : ['coin_transfer'];
+  const types = transactionTypes(tx, input, extras);
   let fee = '0';
   try {
     if (tx.gasUsed !== undefined && tx.gasUsed !== null && tx.gasPrice) {
@@ -371,13 +453,15 @@ export function transactionItem(
     gas_used: tx.gasUsed !== undefined && tx.gasUsed !== null ? String(tx.gasUsed) : null,
     status: outcome === 'unknown' ? null : failed ? 'error' : 'ok',
     result: outcome === 'unknown' ? 'awaiting_internal_transactions' : failed ? 'error' : 'success',
-    method: input.length >= 10 ? input.slice(0, 10) : null,
+    // the function name when it is known (verified target, or a standard function), else the
+    // selector, as on Blockscout
+    method: extras.decoded?.method ?? (input.length >= 10 ? input.slice(0, 10) : null),
     transaction_types: types,
     exchange_rate: null,
     historic_exchange_rate: null,
     has_error_in_internal_transactions: internalError,
     actions: [],
-    decoded_input: null,
+    decoded_input: extras.decoded?.decoded_input ?? null,
     token_transfers: null,
     token_transfers_overflow: null,
     raw_input: input,
@@ -453,7 +537,7 @@ export function tokenTransferItem(
     block_number: Number(transfer.blockNumber),
     from: addressParam(from, facts),
     to: addressParam(to, facts),
-    // stored for VRC-20 (since 2026-11) and VRC-1155 transfers; null for VRC-721 and older documents
+    // every transfer stored since 2026-12-01 has it; null for an older document without one
     log_index: typeof transfer.logIndex === 'number' ? transfer.logIndex : null,
     method: null,
     timestamp: Number.isNaN(time) ? null : new Date(time).toISOString(),
@@ -479,6 +563,43 @@ export function tokenTransferItem(
     // name used before Blockscout 7
     tx_hash: transfer.transactionHash,
   };
+}
+
+/**
+ * Blockscout token transfer objects for a page: the block hashes and the function each
+ * transaction called are loaded for the whole page.
+ */
+export async function tokenTransferItems(
+  transfers: Doc[],
+  tokenOf: (address: string) => Doc | null | undefined,
+  facts?: Map<string, AddressFacts>
+) {
+  const heights = [...new Set(transfers.map((transfer) => Number(transfer.blockNumber)))].filter(
+    (height) => Number.isFinite(height)
+  );
+  const hashes = [
+    ...new Set(transfers.map((transfer) => String(transfer.transactionHash).toLowerCase())),
+  ];
+  const [blocks, txs] = (await Promise.all([
+    heights.length > 0
+      ? Block.find({ number: { $in: heights } })
+          .select('number hash')
+          .lean()
+      : [],
+    hashes.length > 0
+      ? Transaction.find({ hash: { $in: hashes } })
+          .select('hash to input')
+          .lean()
+      : [],
+  ])) as [Doc[], Doc[]];
+  const decoded = await decodeCalls(txs);
+  const methodOf = new Map(txs.map((tx, index) => [String(tx.hash), decoded[index].method]));
+  const blockHash = new Map(blocks.map((block) => [Number(block.number), block.hash]));
+  return transfers.map((transfer) => ({
+    ...tokenTransferItem(transfer, tokenOf(String(transfer.tokenAddress)), facts),
+    block_hash: blockHash.get(Number(transfer.blockNumber)) ?? null,
+    method: methodOf.get(String(transfer.transactionHash).toLowerCase()) ?? null,
+  }));
 }
 
 // ============================================

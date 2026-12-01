@@ -1,9 +1,8 @@
 import { NextRequest } from 'next/server';
 import { Token, TokenTransfer } from '@/models/index';
 import { sanitizeAddress } from '@/lib/security';
+import { instanceItem, ZERO } from '@/lib/api/v2/nft';
 import {
-  addressParam,
-  type AddressFacts,
   invalidParameter,
   json,
   loadAddressFacts,
@@ -15,31 +14,6 @@ import {
 } from '@/lib/api/v2/common';
 
 type Doc = Record<string, unknown>;
-
-const ZERO = '0x0000000000000000000000000000000000000000';
-
-/** A Blockscout token instance; metadata is read by the single-instance endpoint only. */
-function instanceItem(
-  id: unknown,
-  owner: string | null,
-  token: ReturnType<typeof tokenInfo>,
-  facts?: Map<string, AddressFacts>
-) {
-  return {
-    animation_url: null,
-    external_app_url: null,
-    id: String(id),
-    image_url: null,
-    is_unique: token.type === 'ERC-721',
-    media_type: null,
-    media_url: null,
-    metadata: null,
-    owner: owner ? addressParam(owner, facts) : null,
-    thumbnails: null,
-    token,
-    token_type: token.type,
-  };
-}
 
 // Blockscout API v2 - the instances (token ids) of an NFT collection, highest id first, from
 // `tokentransfers`. A VRC-721 id belongs to the receiver of its last transfer and burned ids are
@@ -84,7 +58,10 @@ export async function GET(
     const facts = unique ? await loadAddressFacts(items.map((row) => row.owner)) : undefined;
     return json({
       items: items.map((row) =>
-        instanceItem(row._id, unique ? String(row.owner) : null, info, facts)
+        instanceItem(row._id, unique ? String(row.owner) : null, info, {
+          facts,
+          value: unique ? '1' : null,
+        })
       ),
       next_page_params,
     });

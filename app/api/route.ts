@@ -15,9 +15,9 @@
  * - block: getblockreward, getblockcountdown, getblocknobytime, eth_block_number
  * - transaction: gettxinfo, gettxreceiptstatus, getstatus
  * - token: getToken, getTokenHolders, tokeninfo, tokenholderlist, tokenholdercount, tokenlist
- * - stats: ethsupply, coinsupply, tokensupply, ethprice, coinprice, chainsize, dailytx,
- *   dailytxncount, totalfees
- * - gastracker: gasoracle
+ * - stats: ethsupply, ethsupply2, coinsupply, tokensupply, tokensupplyhistory, ethprice,
+ *   coinprice, chainsize, dailytx, dailytxncount, totalfees
+ * - gastracker: gasoracle, gasestimate
  * - contract: getabi, getsourcecode, getcontractcreation, listcontracts, checkverifystatus,
  *   checkproxyverification; POST verifysourcecode, verifyproxycontract
  * - logs: getLogs
@@ -25,6 +25,9 @@
  *
  * txlistinternal reads the internal transactions tools/internal-txs.ts indexes from call traces,
  * token1155tx the VRC-1155 transfers tools/tokens.ts syncs.
+ *
+ * A `chainid` parameter (Etherscan's API v2 asks for one) must name this chain; another chain id
+ * is refused instead of being answered with this chain's data.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -43,6 +46,7 @@ import {
   getAccountTokenList,
   getTokenBalance,
   getTokenBalanceHistory,
+  getTokenSupplyHistory,
   getAddressTokenBalance,
   getAddressNftBalance,
   getAddressNftInventory,
@@ -64,12 +68,14 @@ import {
   getTokenHolders,
   getTokenHolderCount,
   getEthSupply,
+  getEthSupply2,
   getTokenSupply,
   getEthPrice,
   getChainSize,
   getDailyTx,
   getTotalFees,
   getTokenList,
+  getGasEstimate,
   getGasOracle,
   getContractCreation,
   listContracts,
@@ -85,6 +91,7 @@ import {
   checkProxyVerification,
 } from '@/lib/api/blockscout/verification';
 import { enforceRateLimit, withRateLimit } from '@/lib/security/rate-limits';
+import { getChainId } from '@/lib/config';
 
 /** Rows per page Etherscan allows, and returns when a list is asked for without paging. */
 const MAX_ROWS = 10000;
@@ -226,6 +233,9 @@ const ACTIONS: Record<string, Record<string, Action>> = {
     ethsupply: () => getEthSupply(),
     coinsupply: () => getEthSupply(),
     tokensupply: (p) => getTokenSupply(p.address('contractaddress')),
+    tokensupplyhistory: (p) =>
+      getTokenSupplyHistory(p.address('contractaddress'), p.integer('blockno')),
+    ethsupply2: () => getEthSupply2(),
     ethprice: () => getEthPrice('etherscan'),
     coinprice: () => getEthPrice('blockscout'),
     chainsize: () => getChainSize(),
@@ -238,6 +248,7 @@ const ACTIONS: Record<string, Record<string, Action>> = {
 
   gastracker: {
     gasoracle: () => getGasOracle(),
+    gasestimate: (p) => getGasEstimate(p.required('gasprice')),
   },
 
   contract: {
@@ -331,6 +342,8 @@ export async function GET(request: NextRequest) {
   const p = new Params(new URL(request.url).searchParams);
   const apiModule = p.optional('module')?.toLowerCase() ?? '';
   const action = p.optional('action')?.toLowerCase() ?? '';
+  const otherChain = refuseOtherChain(p.optional('chainid'));
+  if (otherChain) return otherChain;
 
   if (apiModule === 'proxy') {
     const build = PROXY_ACTIONS[action];
@@ -351,6 +364,19 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     return refusal(error, false);
   }
+}
+
+/**
+ * The refusal of a `chainid` that is not this chain's (Etherscan's API v2 names the chain in every
+ * request); null when it is this chain or when none is given.
+ */
+function refuseOtherChain(chainid: string | null | undefined) {
+  const wanted = chainid?.trim();
+  if (!wanted || wanted === String(getChainId())) return null;
+  return errorResponse(
+    'Unsupported chainid',
+    `Missing or unsupported chainid parameter: this API serves chainid ${getChainId()}`
+  );
 }
 
 /** Form or JSON body; null when it is neither. */
@@ -387,6 +413,8 @@ export const POST = withRateLimit(
       const apiModule = (query.get('module') || params.module || '').toLowerCase();
       const action = (query.get('action') || params.action || '').toLowerCase();
 
+      const otherChain = refuseOtherChain(query.get('chainid') || params.chainid);
+      if (otherChain) return otherChain;
       const actions = POST_ACTIONS[apiModule];
       if (!actions) return errorResponse('Unknown module');
       const handler = actions[action];

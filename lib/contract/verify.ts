@@ -121,6 +121,11 @@ const BLOCKSCOUT_LICENSES: Record<string, string> = {
   bsl_1_1: 'BUSL-1.1',
 };
 
+/** Blockscout's `license_type` names with their numbers (the same as Etherscan's license codes). */
+export const BLOCKSCOUT_LICENSE_TYPES: Record<string, number> = Object.fromEntries(
+  Object.keys(BLOCKSCOUT_LICENSES).map((name, index) => [name, index + 1])
+);
+
 /** The SPDX id of a license given with a request, or null when it gives none. */
 export function requestedLicense(value: string | undefined): string | null {
   const text = value?.trim();

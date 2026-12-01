@@ -117,7 +117,10 @@ export async function getBlockNumber(): Promise<bigint> {
   }
 
   try {
-    const blockNumber = await publicClient.getBlockNumber();
+    // through request(), as every node read of the APIs (a test can answer it)
+    const blockNumber = BigInt(
+      (await publicClient.request({ method: 'eth_blockNumber' } as never)) as string
+    );
 
     // Update cache
     cache.blockNumber = {

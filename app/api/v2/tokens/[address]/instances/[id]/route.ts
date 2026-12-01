@@ -2,10 +2,10 @@ import { NextRequest } from 'next/server';
 import { Token, TokenTransfer } from '@/models/index';
 import { readConfig } from '@/lib/config';
 import { sanitizeAddress } from '@/lib/security';
+import { instanceItem, instanceTransferFilter } from '@/lib/api/v2/nft';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
 import { fetchNftMetadata, isNftContract, readTokenUri } from '@/lib/services/nft-metadata.service';
 import {
-  addressParam,
   invalidParameter,
   json,
   loadAddressFacts,
@@ -37,9 +37,8 @@ export async function GET(
     if (info.type !== 'ERC-721' && info.type !== 'ERC-1155') return notFound();
     // VRC-721 ids are stored as numbers, VRC-1155 ids as decimal strings: read through the
     // driver, since Mongoose would cast the string to a number
-    const ids: unknown[] = [id, ...(Number.isSafeInteger(Number(id)) ? [Number(id)] : [])];
     const last = (await TokenTransfer.collection
-      .find({ tokenAddress: address, tokenId: { $in: ids } })
+      .find(instanceTransferFilter(address, id))
       .sort({ blockNumber: -1, logIndex: -1, timestamp: -1 })
       .limit(1)
       .next()) as Doc | null;
@@ -55,19 +54,12 @@ export async function GET(
     const unique = info.type === 'ERC-721';
     const owner = unique && last.to !== ZERO ? String(last.to) : null;
     const facts = owner ? await loadAddressFacts([owner]) : undefined;
-    return json({
-      animation_url: null,
-      external_app_url: null,
-      id,
-      image_url: metadata?.image ?? null,
-      is_unique: unique,
-      media_type: null,
-      media_url: metadata?.image ?? null,
-      metadata,
-      owner: owner ? addressParam(owner, facts) : null,
-      thumbnails: null,
-      token: info,
-      token_type: info.type,
-    });
+    return json(
+      instanceItem(id, owner, info, {
+        facts,
+        metadata: metadata as Record<string, unknown> | null,
+        value: unique ? '1' : null,
+      })
+    );
   });
 }

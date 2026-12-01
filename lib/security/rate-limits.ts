@@ -43,6 +43,8 @@ export const RATE_LIMITS = {
   write: { perMinute: 10 },
   /** JSON-RPC relay (/api/web3relay). */
   relay: { perMinute: 60 },
+  /** /api/v2/transactions/{hash}/raw-trace: asks the node for a call trace. Counted besides `api`. */
+  trace: { perMinute: 30 },
   /**
    * Etherscan-format list actions asked for more than 1000 rows per page (the format
    * allows 10000, and clients stop paging when a page comes back short). Counted in

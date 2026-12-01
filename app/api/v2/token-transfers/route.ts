@@ -6,7 +6,7 @@ import {
   json,
   loadAddressFacts,
   paginate,
-  tokenTransferItem,
+  tokenTransferItems,
   v2Page,
   v2Route,
 } from '@/lib/api/v2/common';
@@ -55,9 +55,7 @@ export async function GET(request: NextRequest) {
     ]);
     const byAddress = new Map(tokens.map((token) => [String(token.address), token]));
     return json({
-      items: items.map((transfer) =>
-        tokenTransferItem(transfer, byAddress.get(String(transfer.tokenAddress)), facts)
-      ),
+      items: await tokenTransferItems(items, (address) => byAddress.get(address), facts),
       next_page_params,
     });
   });

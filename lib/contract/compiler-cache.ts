@@ -283,6 +283,16 @@ export async function listReleaseVersions(options: CompilerCacheOptions = {}): P
     .sort((a, b) => compareVersions(b, a));
 }
 
+/** The releases listReleaseVersions() gives, by their full names (`v0.8.30+commit.73712a01`). */
+export async function listReleaseLongVersions(
+  options: CompilerCacheOptions = {}
+): Promise<string[]> {
+  const list = await loadList(resolveOptions(options));
+  return (await listReleaseVersions(options)).map((version) =>
+    list.releases[version].replace(/^soljson-/, '').replace(/\.js$/, '')
+  );
+}
+
 /** The release build of a short version, or CompilerVersionError. */
 export function findReleaseBuild(list: SolcList, short: string): SolcBuild & { sha256: string } {
   const file = list.releases[short];

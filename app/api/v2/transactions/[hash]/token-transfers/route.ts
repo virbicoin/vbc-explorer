@@ -6,7 +6,7 @@ import {
   json,
   loadAddressFacts,
   notFound,
-  tokenTransferItem,
+  tokenTransferItems,
   v2Route,
 } from '@/lib/api/v2/common';
 
@@ -35,9 +35,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     );
 
     return json({
-      items: transfers.map((transfer) =>
-        tokenTransferItem(transfer, tokenByAddress.get(String(transfer.tokenAddress)), facts)
-      ),
+      items: await tokenTransferItems(transfers, (address) => tokenByAddress.get(address), facts),
       next_page_params: null,
     });
   });

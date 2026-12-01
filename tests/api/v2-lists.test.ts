@@ -378,8 +378,9 @@ describe('transactions and blocks', () => {
       confirmations: 6,
       status: 'ok',
       result: 'success',
-      transaction_types: ['coin_transfer'],
-      tx_types: ['coin_transfer'],
+      // the transaction moved tokens (the transfers stored for it) and carried value
+      transaction_types: ['token_transfer', 'coin_transfer'],
+      tx_types: ['token_transfer', 'coin_transfer'],
       fee: { type: 'actual', value: '21000000000000' },
       gas_limit: '90000',
       gas_used: '21000',
@@ -391,14 +392,16 @@ describe('transactions and blocks', () => {
     expect(failed).toMatchObject({
       status: 'error',
       result: 'error',
-      transaction_types: ['contract_call'],
-      method: '0xa9059cbb',
+      transaction_types: ['token_transfer', 'contract_call'],
+      // a standard function is named although the token is not verified here
+      method: 'transfer',
+      decoded_input: null,
       to: { hash: FUNGIBLE, is_contract: true, is_verified: false, name: 'GoodToken' },
     });
     expect(creation).toMatchObject({
       to: null,
       created_contract: { hash: DEPLOYED, is_contract: true, is_verified: true, name: 'Vault' },
-      transaction_types: ['contract_creation'],
+      transaction_types: ['token_transfer', 'contract_creation'],
     });
   });
 

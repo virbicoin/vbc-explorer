@@ -2,15 +2,12 @@ import { NextRequest } from 'next/server';
 import { Token, TokenTransfer, Transaction } from '@/models/index';
 import { isValidHash } from '@/lib/security';
 import {
-  fillTimestamps,
-  headNumber,
-  internalErrorFlags,
   invalidParameter,
   json,
   loadAddressFacts,
   notFound,
-  tokenTransferItem,
-  transactionItem,
+  tokenTransferItems,
+  transactionItems,
   v2Route,
 } from '@/lib/api/v2/common';
 
@@ -36,26 +33,21 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const shown = transfers.slice(0, TRANSFER_LIMIT);
     const tokenAddresses = [...new Set(shown.map((transfer) => String(transfer.tokenAddress)))];
 
-    const [head, facts, internalErrors, tokens] = await Promise.all([
-      headNumber(),
-      loadAddressFacts([
-        tx.from,
-        tx.to,
-        tx.creates,
-        ...shown.flatMap((transfer) => [transfer.from, transfer.to]),
-      ]),
-      internalErrorFlags([tx]),
+    const [[item], facts, tokens] = await Promise.all([
+      transactionItems([tx]),
+      loadAddressFacts(shown.flatMap((transfer) => [transfer.from, transfer.to])),
       tokenAddresses.length > 0
         ? (Token.find({ address: { $in: tokenAddresses } }).lean() as Promise<Doc[]>)
         : Promise.resolve([] as Doc[]),
-      fillTimestamps([tx]),
     ]);
     const tokenByAddress = new Map(tokens.map((token) => [String(token.address), token]));
 
     return json({
-      ...transactionItem(tx, head, facts, internalErrors),
-      token_transfers: shown.map((transfer) =>
-        tokenTransferItem(transfer, tokenByAddress.get(String(transfer.tokenAddress)), facts)
+      ...item,
+      token_transfers: await tokenTransferItems(
+        shown,
+        (address) => tokenByAddress.get(address),
+        facts
       ),
       token_transfers_overflow: transfers.length > TRANSFER_LIMIT,
     });

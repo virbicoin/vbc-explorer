@@ -510,6 +510,44 @@ export async function getTokenBalanceHistory(
   }
 }
 
+const ERC20_TOTAL_SUPPLY = [
+  {
+    inputs: [],
+    name: 'totalSupply',
+    outputs: [{ name: '', type: 'uint256' }],
+    stateMutability: 'view',
+    type: 'function',
+  },
+] as const;
+
+/** Etherscan `stats/tokensupplyhistory`: a token's total supply at a block (archive node needed). */
+export async function getTokenSupplyHistory(contractaddress: string, blockno: number) {
+  try {
+    const data = (await publicClient.request({
+      method: 'eth_call',
+      params: [
+        {
+          to: contractaddress,
+          data: encodeFunctionData({ abi: ERC20_TOTAL_SUPPLY, functionName: 'totalSupply' }),
+        },
+        numberToHex(blockno),
+      ],
+    } as never)) as `0x${string}`;
+    const supply = decodeFunctionResult({
+      abi: ERC20_TOTAL_SUPPLY,
+      functionName: 'totalSupply',
+      data,
+    });
+    return successResponse(supply.toString());
+  } catch (error) {
+    return errorResponse(
+      historyError(error) === 'Error fetching historical balance'
+        ? 'Error fetching historical token supply'
+        : historyError(error)
+    );
+  }
+}
+
 /** Holdings of an address with a positive balance, joined with their token records. */
 async function positiveHoldings(address: string) {
   await connectDB();

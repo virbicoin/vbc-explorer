@@ -8,7 +8,7 @@ import {
   json,
   loadAddressFacts,
   paginate,
-  tokenTransferItem,
+  tokenTransferItems,
   v2Page,
   v2Route,
 } from '@/lib/api/v2/common';
@@ -82,9 +82,7 @@ export async function GET(
     );
 
     return json({
-      items: items.map((transfer) =>
-        tokenTransferItem(transfer, tokenByAddress.get(String(transfer.tokenAddress)), facts)
-      ),
+      items: await tokenTransferItems(items, (address) => tokenByAddress.get(address), facts),
       next_page_params,
     });
   });

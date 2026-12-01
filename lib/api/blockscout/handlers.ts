@@ -26,6 +26,7 @@ import {
 import { getUncleRewardWei, minerRewardWei, transactionFeesWei } from '@/lib/reward-schedule';
 import { getRewardSchedule } from '@/lib/config';
 import { calculateTotalSupplyWei } from '@/lib/supply';
+import { chainHasWithdrawals } from '@/lib/api/v2/common';
 import { detectProxy, type ProxyInfo, type ProxyNode } from '@/lib/contract/proxy-detect';
 import { apiCache, CACHE_TTL } from '@/lib/cache';
 import { etherscanEvmVersion, fullCompilerVersion } from '@/lib/contract/solc-utils';
@@ -117,6 +118,53 @@ export async function getBlockNoByTime(timestamp: string, closest: string = 'bef
 }
 
 /** Etherscan `getblockcountdown`: blocks and estimated seconds until a future height. */
+/** Seconds per block over the stored blocks up to `head` (the last 1000), 0 when unknown. */
+async function averageBlockTime(head: number): Promise<number> {
+  const span = Math.min(1000, head);
+  const [newest, oldest] = (await Promise.all([
+    Block.findOne({ number: head }).select('timestamp').lean(),
+    Block.findOne({ number: head - span })
+      .select('timestamp')
+      .lean(),
+  ])) as Array<{ timestamp?: number } | null>;
+  const elapsed = newest?.timestamp && oldest?.timestamp ? newest.timestamp - oldest.timestamp : 0;
+  return span > 0 && elapsed > 0 ? elapsed / span : 0;
+}
+
+/**
+ * Etherscan `gastracker/gasestimate`: the seconds until a transaction paying `gasprice` (wei) is
+ * expected in a block. A price at least the one the node suggests (eth_gasPrice) is expected in
+ * the next block: the answer is the average block time. A lower price is not estimated.
+ */
+export async function getGasEstimate(gasprice: string) {
+  let price: bigint;
+  try {
+    price = BigInt(gasprice);
+  } catch {
+    return errorResponse('Invalid gasprice');
+  }
+  if (price <= 0n) return errorResponse('Invalid gasprice');
+  try {
+    await connectDB();
+    const [suggested, blockTime] = await Promise.all([
+      publicClient
+        .request({ method: 'eth_gasPrice' } as never)
+        .then((hex) => BigInt(hex as string)),
+      getHeadNumber().then(averageBlockTime),
+    ]);
+    if (price < suggested) {
+      return errorResponse(
+        'Gas price too low',
+        `Error! The gas price is below the ${suggested} wei the node suggests; no time can be estimated`
+      );
+    }
+    if (blockTime <= 0) return errorResponse('Error estimating the confirmation time');
+    return successResponse(String(Math.round(blockTime)));
+  } catch (error) {
+    return errorResponse('Error estimating the confirmation time');
+  }
+}
+
 export async function getBlockCountdown(blockno: string) {
   try {
     await connectDB();
@@ -125,17 +173,7 @@ export async function getBlockCountdown(blockno: string) {
     const head = await getHeadNumber();
     if (target <= head) return errorResponse('NOTOK', 'Error! Block number already pass');
 
-    // average block time over the last blocks (up to 1000)
-    const span = Math.min(1000, head);
-    const [newest, oldest] = (await Promise.all([
-      Block.findOne({ number: head }).select('timestamp').lean(),
-      Block.findOne({ number: head - span })
-        .select('timestamp')
-        .lean(),
-    ])) as Array<{ timestamp?: number } | null>;
-    const elapsed =
-      newest?.timestamp && oldest?.timestamp ? newest.timestamp - oldest.timestamp : 0;
-    const blockTime = span > 0 && elapsed > 0 ? elapsed / span : 0;
+    const blockTime = await averageBlockTime(head);
     const remaining = target - head;
 
     return successResponse({
@@ -371,6 +409,57 @@ export async function getEthSupply() {
   } catch (error) {
     return errorResponse('Error fetching supply');
   }
+}
+
+/**
+ * Etherscan `stats/ethsupply2`: the supply in wei, with the fees burned under EIP-1559 (the base fee
+ * times the gas of every stored block that has one; none on a chain without London) and the
+ * beacon chain fields, which are 0 on a chain without beacon withdrawals and null (not indexed) on
+ * one with them.
+ */
+export async function getEthSupply2() {
+  try {
+    await connectDB();
+    const [supply, beacon, burnt] = await Promise.all([
+      calculateTotalSupplyWei(),
+      chainHasWithdrawals(),
+      apiCache.getOrSet('etherscan:burnt-fees', burntFeesWei, CACHE_TTL.LONG),
+    ]);
+    return successResponse({
+      EthSupply: supply.toString(),
+      Eth2Staking: beacon ? null : '0',
+      BurntFees: burnt,
+      WithdrawnTotal: beacon ? null : '0',
+    });
+  } catch (error) {
+    return errorResponse('Error fetching supply');
+  }
+}
+
+/** The base fee times the gas used, summed over the stored blocks that have a base fee. */
+async function burntFeesWei(): Promise<string> {
+  const newest = (await Block.findOne().sort({ number: -1 }).select('baseFeePerGas').lean()) as {
+    baseFeePerGas?: string;
+  } | null;
+  // the base fee came with London and stays: a chain whose newest block has none never had one
+  if (!newest?.baseFeePerGas) return '0';
+  const [total] = (await Block.aggregate([
+    { $match: { baseFeePerGas: { $exists: true, $ne: null } } },
+    {
+      $group: {
+        _id: null,
+        wei: {
+          $sum: {
+            $multiply: [
+              { $toDecimal: '$baseFeePerGas' },
+              { $toDecimal: { $ifNull: ['$gasUsed', 0] } },
+            ],
+          },
+        },
+      },
+    },
+  ]).allowDiskUse(true)) as Array<{ wei: { toString(): string } }>;
+  return total ? total.wei.toString().split('.')[0] : '0';
 }
 
 export async function getTokenSupply(contractaddress: string) {
