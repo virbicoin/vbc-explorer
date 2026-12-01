@@ -1,33 +1,16 @@
 import { NextResponse } from 'next/server';
+import { loadConfig } from '@/lib/config';
 import { formatUnits } from 'viem';
-import { callContract } from '@/lib/web3/provider';
-import dbConnect from '@/lib/db';
-import { requireDb, tryGetDb } from '@/lib/db/get-db';
-import { loadConfig, getCurrencySymbol, getWrappedNativeSymbol } from '@/lib/config';
-
-interface LpToken {
-  address: string;
-  name: string;
-  symbol: string;
-  token0: string;
-  token1: string;
-}
+import { boughtToken0, displaySymbol, listedPools, poolTrades } from '@/lib/dex/market';
+import { logger } from '@/lib/logger';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-// CoinMarketCap DEX Trades API
-// Returns recent trades for a specific trading pair
-
-const PAIR_ABI = [
-  'function token0() external view returns (address)',
-  'function token1() external view returns (address)',
-];
-
-const ERC20_ABI = [
-  'function symbol() external view returns (string)',
-  'function decimals() external view returns (uint8)',
-];
+// CoinMarketCap DEX Trades API: the latest 100 trades of a pair of `dex.lpTokens`, newest first,
+// from the pair's Swap events (lib/dex/market.ts). `BASE_QUOTE` may name the pair either way
+// round; the price is quote per base of each trade, the type whether the trader bought the base.
+// Until 2026-12 this read a collection that does not exist and always answered [].
 
 interface Trade {
   trade_id: string;
@@ -38,11 +21,20 @@ interface Trade {
   type: 'buy' | 'sell';
 }
 
+/** The listed pairs of `dex.lpTokens` (the blacklist's pairs are in no DEX API). */
+const cmcPools = () =>
+  listedPools(
+    Object.values((loadConfig().dex?.lpTokens ?? {}) as Record<string, { address?: string }>).map(
+      (lp) => lp.address
+    )
+  );
+
+const larger = (a: bigint, b: bigint) => (a > b ? a : b);
+
 export async function GET(request: Request, { params }: { params: Promise<{ pair: string }> }) {
   try {
     const { pair } = await params;
     const [base, quote] = pair.toUpperCase().split('_');
-
     if (!base || !quote) {
       return NextResponse.json(
         { error: 'Invalid pair format. Use BASE_QUOTE (e.g., VBCG_VBC)' },
@@ -50,125 +42,39 @@ export async function GET(request: Request, { params }: { params: Promise<{ pair
       );
     }
 
-    // Find the matching LP token
-    const config = loadConfig();
-    const lpTokens = (config.dex?.lpTokens || {}) as Record<string, LpToken>;
-    const wrappedSymbol = getWrappedNativeSymbol();
-    const nativeSymbol = getCurrencySymbol();
-    let matchedPair: { address: string; token0: string; token1: string } | null = null;
+    for (const pool of await cmcPools()) {
+      const symbol0 = displaySymbol(pool.token0).toUpperCase();
+      const symbol1 = displaySymbol(pool.token1).toUpperCase();
+      const baseIs0 = symbol0 === base && symbol1 === quote;
+      if (!baseIs0 && !(symbol1 === base && symbol0 === quote)) continue;
 
-    for (const [, lpToken] of Object.entries(lpTokens)) {
-      const t0 = lpToken.token0 === wrappedSymbol ? nativeSymbol : lpToken.token0;
-      const t1 = lpToken.token1 === wrappedSymbol ? nativeSymbol : lpToken.token1;
-
-      if ((t0 === base && t1 === quote) || (t0 === quote && t1 === base)) {
-        matchedPair = {
-          address: lpToken.address,
-          token0: lpToken.token0,
-          token1: lpToken.token1,
-        };
-        break;
+      const trades: Trade[] = [];
+      for (const trade of await poolTrades(pool, { limit: 100 })) {
+        const amount0 = Number(
+          formatUnits(larger(trade.amount0In, trade.amount0Out), pool.token0.decimals)
+        );
+        const amount1 = Number(
+          formatUnits(larger(trade.amount1In, trade.amount1Out), pool.token1.decimals)
+        );
+        const [baseVolume, quoteVolume] = baseIs0 ? [amount0, amount1] : [amount1, amount0];
+        if (!(baseVolume > 0)) continue;
+        const boughtBase = boughtToken0(trade) === baseIs0;
+        trades.push({
+          trade_id: `${trade.transactionHash}-${trade.logIndex}`,
+          price: (quoteVolume / baseVolume).toString(),
+          base_volume: baseVolume.toString(),
+          quote_volume: quoteVolume.toString(),
+          timestamp: trade.timestamp,
+          type: boughtBase ? 'buy' : 'sell',
+        });
       }
+      return NextResponse.json(trades, {
+        headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=10' },
+      });
     }
-
-    if (!matchedPair) {
-      return NextResponse.json({ error: 'Trading pair not found' }, { status: 404 });
-    }
-
-    const token0Address = await callContract(PAIR_ABI, matchedPair.address, 'token0');
-    const token1Address = await callContract(PAIR_ABI, matchedPair.address, 'token1');
-
-    const [symbol0, decimals0, symbol1, decimals1] = await Promise.all([
-      callContract(ERC20_ABI, token0Address, 'symbol'),
-      callContract(ERC20_ABI, token0Address, 'decimals'),
-      callContract(ERC20_ABI, token1Address, 'symbol'),
-      callContract(ERC20_ABI, token1Address, 'decimals'),
-    ]);
-
-    const displaySymbol0 = symbol0 === wrappedSymbol ? nativeSymbol : symbol0;
-    const displaySymbol1 = symbol1 === wrappedSymbol ? nativeSymbol : symbol1;
-    const isToken0Base = displaySymbol0 === base;
-
-    // Get recent trades from database
-    await dbConnect();
-
-    // Wait for DB to be ready
-    if (!tryGetDb()) {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-
-    const db = requireDb();
-
-    const swaps = await db
-      .collection('dex_swaps')
-      .find({
-        pair: matchedPair.address.toLowerCase(),
-      })
-      .sort({ timestamp: -1 })
-      .limit(100)
-      .toArray();
-
-    const trades: Trade[] = [];
-
-    for (const swap of swaps) {
-      try {
-        let baseVolume: number;
-        let quoteVolume: number;
-        let tradeType: 'buy' | 'sell';
-
-        const tokenInIsToken0 = swap.tokenIn?.toLowerCase() === token0Address.toLowerCase();
-
-        if (isToken0Base) {
-          if (tokenInIsToken0) {
-            // Selling base (token0) for quote (token1)
-            baseVolume = Number(formatUnits(BigInt(swap.amountIn || 0), decimals0));
-            quoteVolume = Number(formatUnits(BigInt(swap.amountOut || 0), decimals1));
-            tradeType = 'sell';
-          } else {
-            // Buying base (token0) with quote (token1)
-            baseVolume = Number(formatUnits(BigInt(swap.amountOut || 0), decimals0));
-            quoteVolume = Number(formatUnits(BigInt(swap.amountIn || 0), decimals1));
-            tradeType = 'buy';
-          }
-        } else {
-          if (tokenInIsToken0) {
-            // Buying base (token1) with quote (token0)
-            baseVolume = Number(formatUnits(BigInt(swap.amountOut || 0), decimals1));
-            quoteVolume = Number(formatUnits(BigInt(swap.amountIn || 0), decimals0));
-            tradeType = 'buy';
-          } else {
-            // Selling base (token1) for quote (token0)
-            baseVolume = Number(formatUnits(BigInt(swap.amountIn || 0), decimals1));
-            quoteVolume = Number(formatUnits(BigInt(swap.amountOut || 0), decimals0));
-            tradeType = 'sell';
-          }
-        }
-
-        if (baseVolume > 0) {
-          const price = quoteVolume / baseVolume;
-
-          trades.push({
-            trade_id: swap.txHash || swap._id.toString(),
-            price: price.toFixed(18),
-            base_volume: baseVolume.toFixed(8),
-            quote_volume: quoteVolume.toFixed(8),
-            timestamp: swap.timestamp,
-            type: tradeType,
-          });
-        }
-      } catch (error) {
-        console.error('Error processing swap:', error);
-      }
-    }
-
-    return NextResponse.json(trades, {
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'public, max-age=10',
-      },
-    });
+    return NextResponse.json({ error: 'Trading pair not found' }, { status: 404 });
   } catch (error) {
-    console.error('CMC Trades API error:', error);
+    logger.error('CMC Trades API error:', { error: error });
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

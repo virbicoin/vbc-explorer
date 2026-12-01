@@ -25,7 +25,7 @@ interface PoolDetails {
     name: string;
     decimals: number;
     reserve: string;
-    reserveUsd: number;
+    reserveUsd: number | null;
     logoURI?: string;
   };
   token1: {
@@ -34,18 +34,24 @@ interface PoolDetails {
     name: string;
     decimals: number;
     reserve: string;
-    reserveUsd: number;
+    reserveUsd: number | null;
     logoURI?: string;
   };
-  price: number;
-  priceInverse: number;
-  totalLiquidityUsd: number;
+  price: number | null;
+  priceInverse: number | null;
+  totalLiquidityUsd: number | null;
   lpTokenSupply: string;
-  volume24h: number;
-  fees24h: number;
+  volume24h: number | null;
+  fees24h: number | null;
   apr: number | null;
   nativePriceUsd?: number;
 }
+
+/** A USD amount, or "--" when the DEX's prices do not give it. */
+const usd = (value: number | null) =>
+  value === null
+    ? '--'
+    : `$${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export default function PoolDetailPage({ params }: { params: Promise<{ address: string }> }) {
   const { address } = use(params);
@@ -262,13 +268,7 @@ export default function PoolDetailPage({ params }: { params: Promise<{ address: 
               <CircleStackIcon className="w-4 h-4" />
               Total Liquidity
             </div>
-            <div className="text-2xl font-bold text-green-400">
-              $
-              {pool.totalLiquidityUsd.toLocaleString(undefined, {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
-            </div>
+            <div className="text-2xl font-bold text-green-400">{usd(pool.totalLiquidityUsd)}</div>
           </div>
 
           <div className="bg-gray-800/50 rounded-2xl p-6 border border-gray-700/50">
@@ -276,13 +276,7 @@ export default function PoolDetailPage({ params }: { params: Promise<{ address: 
               <ChartBarIcon className="w-4 h-4" />
               24h Volume
             </div>
-            <div className="text-2xl font-bold text-white">
-              $
-              {pool.volume24h.toLocaleString(undefined, {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
-            </div>
+            <div className="text-2xl font-bold text-white">{usd(pool.volume24h)}</div>
           </div>
 
           <div className="bg-gray-800/50 rounded-2xl p-6 border border-gray-700/50">
@@ -290,13 +284,7 @@ export default function PoolDetailPage({ params }: { params: Promise<{ address: 
               <CurrencyDollarIcon className="w-4 h-4" />
               24h Fees
             </div>
-            <div className="text-2xl font-bold text-white">
-              $
-              {pool.fees24h.toLocaleString(undefined, {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
-            </div>
+            <div className="text-2xl font-bold text-white">{usd(pool.fees24h)}</div>
           </div>
 
           <div className="bg-gray-800/50 rounded-2xl p-6 border border-gray-700/50">
@@ -325,7 +313,7 @@ export default function PoolDetailPage({ params }: { params: Promise<{ address: 
               <div>
                 <div className="text-gray-400 text-sm">1 {pool.token0.symbol} =</div>
                 <div className="text-xl font-bold text-white">
-                  {pool.price.toFixed(6)} {pool.token1.symbol}
+                  {pool.price === null ? '--' : pool.price.toFixed(6)} {pool.token1.symbol}
                 </div>
               </div>
             </div>
@@ -340,7 +328,8 @@ export default function PoolDetailPage({ params }: { params: Promise<{ address: 
               <div>
                 <div className="text-gray-400 text-sm">1 {pool.token1.symbol} =</div>
                 <div className="text-xl font-bold text-white">
-                  {pool.priceInverse.toFixed(6)} {pool.token0.symbol}
+                  {pool.priceInverse === null ? '--' : pool.priceInverse.toFixed(6)}{' '}
+                  {pool.token0.symbol}
                 </div>
               </div>
             </div>
@@ -376,13 +365,7 @@ export default function PoolDetailPage({ params }: { params: Promise<{ address: 
               </div>
               <div className="flex justify-between items-center py-2 border-b border-gray-700/50">
                 <span className="text-gray-400">Value (USD)</span>
-                <span className="text-white font-medium">
-                  $
-                  {pool.token0.reserveUsd.toLocaleString(undefined, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}
-                </span>
+                <span className="text-white font-medium">{usd(pool.token0.reserveUsd)}</span>
               </div>
               <div className="flex justify-between items-center py-2">
                 <span className="text-gray-400">Contract</span>
@@ -423,13 +406,7 @@ export default function PoolDetailPage({ params }: { params: Promise<{ address: 
               </div>
               <div className="flex justify-between items-center py-2 border-b border-gray-700/50">
                 <span className="text-gray-400">Value (USD)</span>
-                <span className="text-white font-medium">
-                  $
-                  {pool.token1.reserveUsd.toLocaleString(undefined, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}
-                </span>
+                <span className="text-white font-medium">{usd(pool.token1.reserveUsd)}</span>
               </div>
               <div className="flex justify-between items-center py-2">
                 <span className="text-gray-400">Contract</span>

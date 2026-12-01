@@ -1,8 +1,8 @@
 // API endpoint to get DEX trading pairs with current prices
 import { NextResponse } from 'next/server';
 import { loadConfig, tokenLogoUrl } from '@/lib/config';
-import { fetchDexConfig, setMinimalConfig, getNativeToken } from '@/lib/dex/contract-service';
-import { getTokenLogos } from '@/lib/dex/cache-service';
+import { fetchDexConfig, getNativeToken } from '@/lib/dex/contract-service';
+import { getTokenLogos, setServerDexConfig } from '@/lib/dex/cache-service';
 import { callContract } from '@/lib/web3/provider';
 
 export const dynamic = 'force-dynamic';
@@ -188,20 +188,8 @@ async function getTokenInfo(
 export async function GET() {
   try {
     const appConfig = loadConfig();
-    // the public RPC URL: it also goes to the browser through the DEX settings
-    const RPC_URL =
-      appConfig.network?.rpcUrl || appConfig.web3Provider?.url || 'http://localhost:8545';
 
-    // Set minimal config
-    setMinimalConfig({
-      chainId: appConfig.network?.chainId || 1,
-      rpcUrl: RPC_URL,
-      explorer: appConfig.network?.explorer || 'https://etherscan.io',
-      routerV2: (appConfig.dex?.router ||
-        '0x0000000000000000000000000000000000000000') as `0x${string}`,
-      masterChefV2: (appConfig.dex?.masterChef ||
-        '0x0000000000000000000000000000000000000000') as `0x${string}`,
-    });
+    setServerDexConfig();
 
     // Fetch DEX config from blockchain
     const dexConfig = await fetchDexConfig();

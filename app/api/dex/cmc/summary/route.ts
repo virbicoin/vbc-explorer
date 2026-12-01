@@ -1,24 +1,20 @@
 import { NextResponse } from 'next/server';
-import { formatUnits } from 'viem';
-import { callContract } from '@/lib/web3/provider';
 import { loadConfig } from '@/lib/config';
+import {
+  displaySymbol,
+  listedPools,
+  poolWindows,
+  POOL_FEE_PERCENT,
+  type MarketPool,
+} from '@/lib/dex/market';
+import { logger } from '@/lib/logger';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-// CoinMarketCap DEX Summary API
-// Returns trading pair summary for all available pairs
-
-const PAIR_ABI = [
-  'function getReserves() view returns (uint256, uint256)',
-  'function token0() view returns (address)',
-  'function token1() view returns (address)',
-];
-
-const ERC20_ABI = [
-  'function symbol() external view returns (string)',
-  'function decimals() external view returns (uint8)',
-];
+// CoinMarketCap DEX Summary API: the pairs of `dex.lpTokens`, keyed `BASE_QUOTE`, the base being
+// the pair's token0. Prices are the pool's (quote per base); the 24-hour figures come from its
+// trades and reserves of the last 24 hours (lib/dex/market.ts). A figure that is not known is null.
 
 interface PairSummary {
   trading_pairs: string;
@@ -29,105 +25,65 @@ interface PairSummary {
   highest_bid: number;
   base_volume: number;
   quote_volume: number;
-  price_change_percent_24h: number;
-  highest_price_24h: number;
-  lowest_price_24h: number;
+  price_change_percent_24h: number | null;
+  highest_price_24h: number | null;
+  lowest_price_24h: number | null;
 }
 
-// Cache for API responses
 let summaryCache: { data: Record<string, PairSummary>; timestamp: number } | null = null;
 const CACHE_DURATION = 60000; // 1 minute
 
+const HEADERS = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=60' };
+
+/** What one more unit of the base costs, and what selling one brings, after the pool's fee. */
+const keep = 1 - POOL_FEE_PERCENT / 100;
+
+/** The listed pairs of `dex.lpTokens` (the blacklist's pairs are in no DEX API). */
+const cmcPools = () =>
+  listedPools(
+    Object.values((loadConfig().dex?.lpTokens ?? {}) as Record<string, { address?: string }>).map(
+      (lp) => lp.address
+    )
+  );
+
+async function summaryOf(pool: MarketPool): Promise<PairSummary | null> {
+  if (pool.price === null) return null;
+  const day = (await poolWindows(pool)).h24;
+  const base = displaySymbol(pool.token0);
+  const quote = displaySymbol(pool.token1);
+  return {
+    trading_pairs: `${base}_${quote}`,
+    base_currency: base,
+    quote_currency: quote,
+    last_price: pool.price,
+    lowest_ask: pool.price / keep,
+    highest_bid: pool.price * keep,
+    base_volume: day.volume0,
+    quote_volume: day.volume1,
+    price_change_percent_24h: day.priceChange,
+    highest_price_24h: day.high,
+    lowest_price_24h: day.low,
+  };
+}
+
 export async function GET() {
   try {
-    // Check cache
     if (summaryCache && Date.now() - summaryCache.timestamp < CACHE_DURATION) {
-      return NextResponse.json(summaryCache.data, {
-        headers: {
-          'Access-Control-Allow-Origin': '*',
-          'Cache-Control': 'public, max-age=60',
-        },
-      });
+      return NextResponse.json(summaryCache.data, { headers: HEADERS });
     }
-
-    const config = loadConfig();
-
-    // Get LP tokens from config
-    const lpTokens = (config.dex?.lpTokens || {}) as Record<
-      string,
-      {
-        address: string;
-        name: string;
-        symbol: string;
-        token0: string;
-        token1: string;
-      }
-    >;
-
     const summary: Record<string, PairSummary> = {};
-
-    for (const [key, lpToken] of Object.entries(lpTokens)) {
+    for (const pool of await cmcPools()) {
       try {
-        // Get reserves
-        const reserves = await callContract(PAIR_ABI, lpToken.address, 'getReserves');
-        const reserve0 = reserves[0];
-        const reserve1 = reserves[1];
-        const token0Address = await callContract(PAIR_ABI, lpToken.address, 'token0');
-        const token1Address = await callContract(PAIR_ABI, lpToken.address, 'token1');
-
-        // Get token info
-
-        const [symbol0, decimals0, symbol1, decimals1] = await Promise.all([
-          callContract(ERC20_ABI, token0Address, 'symbol'),
-          callContract(ERC20_ABI, token0Address, 'decimals'),
-          callContract(ERC20_ABI, token1Address, 'symbol'),
-          callContract(ERC20_ABI, token1Address, 'decimals'),
-        ]);
-
-        // Calculate price
-        const reserve0Formatted = Number(formatUnits(BigInt(reserve0), decimals0));
-        const reserve1Formatted = Number(formatUnits(BigInt(reserve1), decimals1));
-
-        if (reserve0Formatted === 0 || reserve1Formatted === 0) continue;
-
-        const price = reserve1Formatted / reserve0Formatted;
-
-        // Format pair name (wrapped native -> native for display)
-        const wrappedNativeSymbol = config.dex?.wrappedNative?.symbol || 'WETH';
-        const nativeSymbol = config.currency?.symbol || 'ETH';
-        const displaySymbol0 = symbol0 === wrappedNativeSymbol ? nativeSymbol : symbol0;
-        const displaySymbol1 = symbol1 === wrappedNativeSymbol ? nativeSymbol : symbol1;
-        const pairName = `${displaySymbol0}_${displaySymbol1}`;
-
-        summary[pairName] = {
-          trading_pairs: pairName,
-          base_currency: displaySymbol0,
-          quote_currency: displaySymbol1,
-          last_price: price,
-          lowest_ask: price * 1.003, // 0.3% spread approximation for AMM
-          highest_bid: price * 0.997,
-          base_volume: 0, // Volume tracking requires database
-          quote_volume: 0,
-          price_change_percent_24h: 0,
-          highest_price_24h: price,
-          lowest_price_24h: price,
-        };
+        const pair = await summaryOf(pool);
+        if (pair) summary[pair.trading_pairs] = pair;
       } catch (error) {
-        console.error(`Error processing pair ${key}:`, error);
+        logger.error(`Error processing pair ${pool.address}:`, { error: error });
       }
     }
-
-    // Update cache
     summaryCache = { data: summary, timestamp: Date.now() };
-
-    return NextResponse.json(summary, {
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'public, max-age=60',
-      },
-    });
+    return NextResponse.json(summary, { headers: HEADERS });
   } catch (error) {
-    console.error('CMC Summary API error:', error);
+    logger.error('CMC Summary API error:', { error: error });
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

@@ -1,20 +1,20 @@
 import { NextResponse } from 'next/server';
-import { formatUnits } from 'viem';
-import { callContract } from '@/lib/web3/provider';
-import { loadConfig, getCurrencySymbol, getWrappedNativeSymbol } from '@/lib/config';
+import { loadConfig } from '@/lib/config';
+import { displayName, displaySymbol, listedPools, poolWindows } from '@/lib/dex/market';
+import { logger } from '@/lib/logger';
 
 export const dynamic = 'force-dynamic';
 
-const PAIR_ABI = [
-  'function getReserves() view returns (uint256, uint256)',
-  'function token0() view returns (address)',
-  'function token1() view returns (address)',
-];
-
-const ERC20_ABI = [
-  'function symbol() view returns (string)',
-  'function decimals() view returns (uint8)',
-];
+// CoinMarketCap DEX Ticker API: the pairs of `dex.lpTokens`, keyed `BASE_QUOTE` (base = token0),
+// with the last price (quote per base, from the reserves) and the amounts traded on each side in
+// the last 24 hours (lib/dex/market.ts).
+/** The listed pairs of `dex.lpTokens` (the blacklist's pairs are in no DEX API). */
+const cmcPools = () =>
+  listedPools(
+    Object.values((loadConfig().dex?.lpTokens ?? {}) as Record<string, { address?: string }>).map(
+      (lp) => lp.address
+    )
+  );
 
 export async function GET() {
   const headers = {
@@ -25,68 +25,34 @@ export async function GET() {
   };
 
   try {
-    const config = loadConfig();
-    const lpTokens = (config.dex?.lpTokens || {}) as Record<
-      string,
-      {
-        address: string;
-        name: string;
-        symbol: string;
-        token0: string;
-        token1: string;
-      }
-    >;
+    const result: Record<string, object> = {};
 
-    const result: { [key: string]: object } = {};
-
-    for (const [key, lpToken] of Object.entries(lpTokens)) {
+    for (const pool of await cmcPools()) {
       try {
-        const reserves = await callContract(PAIR_ABI, lpToken.address, 'getReserves');
-        const token0Address = await callContract(PAIR_ABI, lpToken.address, 'token0');
-        const token1Address = await callContract(PAIR_ABI, lpToken.address, 'token1');
-
-        const [symbol0, decimals0, symbol1, decimals1] = await Promise.all([
-          callContract(ERC20_ABI, token0Address, 'symbol'),
-          callContract(ERC20_ABI, token0Address, 'decimals'),
-          callContract(ERC20_ABI, token1Address, 'symbol'),
-          callContract(ERC20_ABI, token1Address, 'decimals'),
-        ]);
-
-        const reserve0 = Number(formatUnits(BigInt(reserves[0]), decimals0));
-        const reserve1 = Number(formatUnits(BigInt(reserves[1]), decimals1));
-
-        if (reserve0 <= 0 || reserve1 <= 0) continue;
-
-        // Calculate price: quote/base (how much quote for 1 base)
-        const lastPrice = reserve1 / reserve0;
-
-        // Format display symbols (wrapped native -> native symbol)
-        const wrappedSymbol = getWrappedNativeSymbol();
-        const nativeSymbol = getCurrencySymbol();
-        const displaySymbol0 = symbol0 === wrappedSymbol ? nativeSymbol : symbol0;
-        const displaySymbol1 = symbol1 === wrappedSymbol ? nativeSymbol : symbol1;
-        const pairId = `${displaySymbol0}_${displaySymbol1}`;
-
-        result[pairId] = {
-          base_id: token0Address,
-          base_name: displaySymbol0,
-          base_symbol: displaySymbol0,
-          quote_id: token1Address,
-          quote_name: displaySymbol1,
-          quote_symbol: displaySymbol1,
-          last_price: lastPrice.toString(),
-          base_volume: '0',
-          quote_volume: '0',
+        if (pool.price === null) continue;
+        const day = (await poolWindows(pool)).h24;
+        const base = displaySymbol(pool.token0);
+        const quote = displaySymbol(pool.token1);
+        result[`${base}_${quote}`] = {
+          base_id: pool.token0.address,
+          base_name: displayName(pool.token0),
+          base_symbol: base,
+          quote_id: pool.token1.address,
+          quote_name: displayName(pool.token1),
+          quote_symbol: quote,
+          last_price: pool.price.toString(),
+          base_volume: day.volume0.toString(),
+          quote_volume: day.volume1.toString(),
           isFrozen: '0',
         };
       } catch (error) {
-        console.error(`Error processing pair ${key}:`, error);
+        logger.error(`Error processing pair ${pool.address}:`, { error: error });
       }
     }
 
     return NextResponse.json(result, { status: 200, headers });
   } catch (error) {
-    console.error('CMC Ticker API Error:', error);
+    logger.error('CMC Ticker API Error:', { error: error });
     return NextResponse.json({ error: 'Internal server error' }, { status: 500, headers });
   }
 }

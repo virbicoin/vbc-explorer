@@ -1,8 +1,8 @@
 // API endpoint to get DEX configuration dynamically from blockchain
 import { NextResponse } from 'next/server';
-import { fetchDexConfig, setMinimalConfig, getNativeToken } from '@/lib/dex/contract-service';
+import { fetchDexConfig, getNativeToken } from '@/lib/dex/contract-service';
 import { loadConfig, tokenLogoUrl } from '@/lib/config';
-import { getTokenLogos } from '@/lib/dex/cache-service';
+import { getTokenLogos, setServerDexConfig } from '@/lib/dex/cache-service';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -30,27 +30,7 @@ export async function GET(request: Request) {
     // Load configuration from config.json
     const appConfig = loadConfig();
 
-    // Set minimal config from config.json
-    setMinimalConfig({
-      chainId: appConfig.network?.chainId || 1,
-      rpcUrl: appConfig.network?.rpcUrl || appConfig.web3Provider?.url || 'http://localhost:8545',
-      explorer: appConfig.network?.explorer || appConfig.explorer?.url || 'https://etherscan.io',
-      routerV2: (appConfig.dex?.router ||
-        '0x0000000000000000000000000000000000000000') as `0x${string}`,
-      masterChefV2: (appConfig.dex?.masterChef ||
-        '0x0000000000000000000000000000000000000000') as `0x${string}`,
-      // The getter of the wrapped coin is named after the coin on a fork (W<symbol>()). Without
-      // the currency the lookup asked for WETH() alone, and a router that has WVBC() got the
-      // zero address for its wrapped coin (2026-11-27 to 12-01: the pages then built every
-      // pair and path of the coin with the zero address).
-      currency: appConfig.currency
-        ? {
-            name: appConfig.currency.name,
-            symbol: appConfig.currency.symbol,
-            decimals: appConfig.currency.decimals,
-          }
-        : undefined,
-    });
+    setServerDexConfig();
 
     const { searchParams } = new URL(request.url);
     const refresh = searchParams.get('refresh') === 'true';

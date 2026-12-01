@@ -57,19 +57,31 @@ const TIME_FRAMES: { id: TimeFrame; label: string }[] = [
   { id: '1w', label: '1W' },
 ];
 
+/** The pair's change, high and low over the last 24 hours (null: not known). */
+interface Last24h {
+  change: number | null;
+  high: number | null;
+  low: number | null;
+}
+
+const NO_DAY: Last24h = { change: null, high: null, low: null };
+
 // Fetch historical chart data from API
-async function fetchChartData(pairAddress: string, timeframe: string): Promise<PriceData[]> {
+async function fetchChartData(
+  pairAddress: string,
+  timeframe: string
+): Promise<{ candles: PriceData[]; last24h: Last24h }> {
   try {
     const response = await fetch(`/api/dex/chart/${pairAddress}?timeframe=${timeframe}&count=100`);
     const data = await response.json();
 
     if (!data.success || !data.data?.candles) {
       console.warn('Failed to fetch chart data:', data.error);
-      return [];
+      return { candles: [], last24h: NO_DAY };
     }
 
     // Convert API response to chart format
-    return data.data.candles.map(
+    const candles = data.data.candles.map(
       (candle: { time: number; open: number; high: number; low: number; close: number }) => ({
         time: candle.time as Time,
         open: candle.open,
@@ -78,9 +90,10 @@ async function fetchChartData(pairAddress: string, timeframe: string): Promise<P
         close: candle.close,
       })
     );
+    return { candles, last24h: data.data.last24h ?? NO_DAY };
   } catch (error) {
     console.error('Error fetching chart data:', error);
-    return [];
+    return { candles: [], last24h: NO_DAY };
   }
 }
 
@@ -151,11 +164,7 @@ export function TradingChart({
   const [timeFrame, setTimeFrame] = useState<TimeFrame>('1h');
   const [priceData, setPriceData] = useState<PriceData[]>([]);
   const [currentPrice, setCurrentPrice] = useState<number>(0);
-  const [priceChange, setPriceChange] = useState<{ value: number; percent: number }>({
-    value: 0,
-    percent: 0,
-  });
-  const [highLow, setHighLow] = useState<{ high: number; low: number }>({ high: 0, low: 0 });
+  const [last24h, setLast24h] = useState<Last24h>(NO_DAY);
   const [showPairSelector, setShowPairSelector] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -265,31 +274,13 @@ export function TradingChart({
     let cancelled = false;
 
     const loadChartData = async () => {
-      const historyData = await fetchChartData(selectedPair.address, timeFrame);
+      const { candles, last24h } = await fetchChartData(selectedPair.address, timeFrame);
 
       if (cancelled) return;
 
-      if (historyData.length > 0) {
-        setPriceData(historyData);
-
-        const price = selectedPair.price;
-        setCurrentPrice(price);
-
-        const oldest = historyData[0];
-        const newest = historyData[historyData.length - 1];
-        const change = newest.close - oldest.open;
-        const changePercent = oldest.open !== 0 ? (change / oldest.open) * 100 : 0;
-        setPriceChange({ value: change, percent: changePercent });
-
-        const high = Math.max(...historyData.map((d) => d.high));
-        const low = Math.min(...historyData.map((d) => d.low));
-        setHighLow({ high, low });
-      } else {
-        // If no data from API, set current price info only
-        setCurrentPrice(selectedPair.price);
-        setPriceChange({ value: 0, percent: 0 });
-        setHighLow({ high: selectedPair.price, low: selectedPair.price });
-      }
+      setPriceData(candles);
+      setCurrentPrice(selectedPair.price);
+      setLast24h(last24h);
     };
 
     loadChartData();
@@ -413,9 +404,10 @@ export function TradingChart({
   // Update chart data
   useEffect(() => {
     if (!chartReady) return;
-    if (candlestickSeriesRef.current && priceData.length > 0) {
+    // an empty list clears the candles of the pair shown before
+    if (candlestickSeriesRef.current) {
       candlestickSeriesRef.current.setData(priceData as CandlestickData<Time>[]);
-      chartRef.current?.timeScale().fitContent();
+      if (priceData.length > 0) chartRef.current?.timeScale().fitContent();
     }
   }, [priceData, chartReady]);
 
@@ -546,19 +538,30 @@ export function TradingChart({
               <div>
                 <span className="text-gray-400">24h Change</span>
                 <p
-                  className={`font-semibold ${priceChange.percent >= 0 ? 'text-green-400' : 'text-red-400'}`}
+                  className={`font-semibold ${
+                    last24h.change === null
+                      ? 'text-white'
+                      : last24h.change >= 0
+                        ? 'text-green-400'
+                        : 'text-red-400'
+                  }`}
                 >
-                  {priceChange.percent >= 0 ? '+' : ''}
-                  {priceChange.percent.toFixed(2)}%
+                  {last24h.change === null
+                    ? '--'
+                    : `${last24h.change >= 0 ? '+' : ''}${last24h.change.toFixed(2)}%`}
                 </p>
               </div>
               <div>
                 <span className="text-gray-400">24h High</span>
-                <p className="font-semibold text-white">{formatPrice(highLow.high)}</p>
+                <p className="font-semibold text-white">
+                  {last24h.high === null ? '--' : formatPrice(last24h.high)}
+                </p>
               </div>
               <div>
                 <span className="text-gray-400">24h Low</span>
-                <p className="font-semibold text-white">{formatPrice(highLow.low)}</p>
+                <p className="font-semibold text-white">
+                  {last24h.low === null ? '--' : formatPrice(last24h.low)}
+                </p>
               </div>
             </div>
           </div>
@@ -583,10 +586,9 @@ export function TradingChart({
           <button
             onClick={async () => {
               if (selectedPair) {
-                const historyData = await fetchChartData(selectedPair.address, timeFrame);
-                if (historyData.length > 0) {
-                  setPriceData(historyData);
-                }
+                const { candles, last24h } = await fetchChartData(selectedPair.address, timeFrame);
+                setPriceData(candles);
+                setLast24h(last24h);
               }
             }}
             className="p-2 text-gray-400 hover:text-white hover:bg-gray-700 rounded-lg transition-colors"

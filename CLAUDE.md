@@ -136,7 +136,7 @@ tools/                  # ブロックチェーン同期用 CLI ツール
   internal-txs.ts       # コールトレースから内部取引を索引（--once / --from / --status）
   logs.ts               # レシートからイベントログを索引（--once / --from / --status）
   richlist.ts           # リッチリスト（残高の差分更新。--from 0 でやり直し）
-  price.ts              # 価格 + DEX スワップ同期
+  price.ts              # コインの価格（Market）
   optimize-indexes.ts   # スキーマ定義インデックスの作成/確認（--dry-run / --check）
   repair-chain.ts       # 保存済みチェーンの検査と孤児ブロックの置換（--check / --sample / --fix）、古いブロックの receiptRoot の埋め戻し（--fill-headers）
   backfill-uncle-rewards.ts # 保存済みブロックのアンクル発行量（Block.uncleReward）の埋め戻し
@@ -236,7 +236,7 @@ npm run worker            # 有効なジョブを前面で実行（--only sync,t
 npm run sync            # ブロックチェーンデータを同期
 npm run tokens          # トークンのジョブをタイマーで実行（-- --once: 全ジョブを 1 回だけ / --rescan / --update-all-vrc20 / --update-all-vrc721 / --update-single <address> / --sync-lp-tokens / --sync-launchpad / --sync-erc1155）
 npm run richlist        # 残高を差分で 1 回更新（-- --from 0 で全部やり直し）
-npm run price           # 価格 + DEX スワップデータを更新（価格 API / DEX プール）
+npm run price           # コインの価格を更新（価格 API / DEX プール）
 npm run internal-txs    # 内部取引をコールトレースから索引（--once / --from <block> / --status）
 
 # データベース管理
@@ -279,7 +279,7 @@ pm2 status              # 状態を確認
   "dex": { "enabled": true }
 }
 ```
-- **更新間隔**: 価格は 5 分ごと、DEX スワップは 15 秒ごと
+- **更新間隔**: 価格は 5 分ごと
 - **VBC は DEX が唯一の出どころ**: 外部 API には VBC の価格が無い（CoinGecko は未掲載、Coinpaprika は登録されているが 2026-05-29 から非アクティブ）ので、上の例のように API を止めて DEX だけにする
 - **WikaEx は削除済み（2026-11、ユーザーの判断）**: 価格の取得先・設定・文書から WikaEx を消した。取得先に戻さない。`Market` の出どころ不明の旧データ（2026-05-28〜10-01、32,182 行）はほぼその取引所の値。ユーザーの判断で残している（今の画面と API は最新の行と 24 時間前の行しか読まない）
 - **DEX 価格の前提**: `dex.wrappedNative` と `dex.tokens.usdt`（または `priceApi.dex.stablecoinAddress`）が設定されていること。プールは `priceApi.dex.pairAddress`、無ければ `dex.lpTokens` / `dex.farmPools` から探す。プールが空のときは価格を保存しない（0 や無限大を書かない）。BTC 建ては取れないので `quoteBTC` は 0
@@ -297,9 +297,9 @@ const priceData = await getNativePrice();
 // 表示用の出どころ名は priceSourceLabel(priceData)（'DEX' / 'CoinGecko' / 'Market DB' など）
 ```
 
-### DEX スワップ同期
-- Router コントラクトの Swap イベントを `DexSwap` コレクションに同期
-- GeckoTerminal の OHLCV、CMC trades、チャート API を支える
+### DEX の市場データ（`lib/dex/market.ts`）
+- DEX の API（DEX の画面・GeckoTerminal・CMC・DefiLlama の形）の値は、すべてここで計算する。出どころはノードの今の準備金と、イベントログの索引（`Log`）のペアの `Sync`（準備金の変化）と `Swap`（取引）。詳細は「修正（2026-12-01）: DEX の市場データを 1 か所に」
+- `DexSwap` コレクションと価格ジョブのスワップの写しは 2026-12-01 に廃止した（コレクションは本番に残っているが読まない）
 
 ## セキュリティ機能
 
@@ -486,7 +486,7 @@ export async function GET(request: NextRequest) {
 - `scan_progress` - 進捗マーカー（モデル `ScanProgress`）: `tokens`（tools/tokens.ts）、`sync`（リスナー位置）、`reorg-pending`（maxReorgDepth 超のリオーグ範囲。`meta` に from/to）、`repair`（repair-chain の再開位置）、`internal-transactions` と `erc1155`（範囲索引器。`generation` / `inFlightTo` / `skipped` を持つ）
 - `Account` - アカウント残高
 - `Market` - 複数ソースからの価格データ（price.ts が更新）
-- `DexSwap` - DEX スワップイベント（price.ts が更新）
+- `DexSwap` - 2026-12-01 から読まない（DEX の API はペアのイベントを `Log` から読む）。本番には残してある
 - `VerificationJob` - Etherscan 互換検証 API のジョブ
 
 コレクション名はすべて `models/index.ts` の `{ collection }` で明示し、本番の実在名と一致させる（`tests/db/model-collections.test.ts` が allowlist で検証）。
@@ -623,7 +623,7 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - **機能の有無は `resolveFeatures()`（`lib/features.ts`）だけが決める。** サーバーは `getFeatures()`（lib/config.ts）、画面は `/api/config/client` の `features` を使う。`config.dex?.enabled` などを個別に読まない。DEX・Launchpad・ブリッジは各セクションの `enabled: true` で有効、richlist は `richlist.enabled: false` で無効（本番の config.json を変えずに済むよう、既定は有効）
 - **無効な機能のページと API は `proxy.ts` がまとめて 404 にする**（API は `{ error: { code: 'FEATURE_DISABLED' } }`、`/api/dex/geckoterminal` は JSON:API の `errors`、ページは存在しないパスへの rewrite で not-found ページ）。ルートごとに有効かを確かめない（2026-11-27 までは DEX の 14 ルートが個別に確かめ、CMC・DefiLlama などは確かめていなかった）。機能のページや API を足すときは `FEATURE_PATHS` に足す
 - リンクも同じ判定で隠す: ヘッダー（`Header.tsx` → `HeaderNav` の `features`）、stats ページの Rich List カード、`sitemap.ts`。ヘッダーとサイトマップはビルド時に静的に作られるので、切り替えを変えたら `npm run build` と再起動が要る（404 は再起動だけで新しい設定に従う。2026-11-27 に TK01 で確認）
-- ジョブも同じ判定に従う: 切った機能のジョブ（richlist、DEX だけの価格）はワーカーが起動しない（`planJobs()`）。動いているジョブの中では `getFeatures()` で処理を飛ばす（`tokens` の Launchpad 同期と LP 同期、`price` の DEX 価格とスワップ同期）
+- ジョブも同じ判定に従う: 切った機能のジョブ（richlist、DEX だけの価格）はワーカーが起動しない（`planJobs()`）。動いているジョブの中では `getFeatures()` で処理を飛ばす（`tokens` の Launchpad 同期と LP 同期、`price` の DEX 価格）
 - richlist を切ると `Account`（残高）が作られない。`/api/v2/stats` の `total_addresses` は null、`listaccounts` は空、ホームの集計（`lib/stats.ts`）は最近の取引から数える。`loadAddressFacts()` のコントラクト判定は Contract と tokens で足りる
 - テスト: `tests/lib/features.test.ts`（判定、proxy の 404 と通過、サイトマップ）、`tests/api/v2-blocks-stats.test.ts`（richlist なしの `total_addresses`）
 
@@ -658,6 +658,39 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - 埋め戻しは explorerDB への書き込みなので、コマンドを名指しした承認が要る。先に `--dry-run` で件数を見る。TK01 では 60 万ブロックが 358 秒（毎秒約 1,700）で、外す前の値と指紋が一致した
 - **本番 TK04 は 2026-11-30 に実施済み**（承認あり）: 3,248,862 ブロックを 31 分で埋め、不一致 0。無作為の 40 ブロックがノードと一致し、`receiptRoot` のないブロックは 0 件。元に戻すための一覧（先に値があった 3,085 個の高さ）は TK04 の `/home/aoi/backup/r36-receiptroot-had.txt`
 - v2 の `receipts_root` が全ブロックで埋まった。直後の夜のバックアップは Block の差分が大きい
+
+## 修正（2026-12-01）: DEX の市場データを 1 か所に
+
+ユーザーの指示（作った値を出さない。「持っていないデータは作らない」）で、DEX の API を見直した。30 本の API が別々に価格・出来高・TVL を計算していて、次のような作った値・壊れた値を出していた（本番で確かめたもの）:
+
+- `/api/dex/chart/[pair]`（DEX 画面のチャート）: 期間内にスワップがなければ、現在値の ±1% の**乱数**でローソク足を作っていた。画面の「24h Change / High / Low」は読み込んだ全期間（1H なら 100 時間）から計算していた。公開 RPC を直接読み、ブロック時間を推定して範囲を決めていた
+- `/api/dex/defillama/historical`: 30 日の TVL を、今の TVL に**乱数**（±5%）と作った右肩上がりを掛けて作っていた
+- CMC: summary / ticker の出来高は固定の 0、変化率 0、高値＝安値＝今の価格。trades は存在しないコレクション（`dex_swaps`）を読んでいて常に `[]`。orderbook は買いと売りが逆（買い板がすべて売り板より上）
+- GeckoTerminal: 価格変化率は全部 `'0'`、`pool_created_at` は null、`base_token_price_native_currency` にネイティブ建てではなく相手通貨建ての値、trending の取引数は 0 固定、単一プールの API は VAULT/USDT の USDT を VBC の価格で評価（TVL が一覧 $16,134・単体 $6.54 と食い違い）、記号が「USDT」なら `coingecko_coin_id: 'tether'`。過去のローソク足と取引の USD 換算に**今日の**価格を使っていた
+- DefiLlama: ネイティブでも安定通貨でもないプールを「両側の枚数 × VBC の価格」で評価（STEN のプールが $5,413、実際は $16.61）、7 日の出来高は 1 日 × 7、農場の報酬トークン（VBCG）を VBC の価格で評価、`listedAt` はリクエストの時刻、安定通貨の decimals は設定がなければ 6。index と pools は自分の `/api/dex/pairs` を **Host ヘッダーから組み立てた URL** に HTTP で取りに行っていた
+- `DexSwap`（価格ジョブの写し）は 6 プール中 2 プール、それも 2,356,000 ブロック以降しか持っていなかった（初回は「今 − 5,000 ブロック」から、設定のプールだけ）。取引者は Swap イベントの sender（ルーター）を数えていた
+- `/api/dex/stats` の 2 つ目のトークン（VBCG）の価格に VBC の価格が入っていた（`Promise.all` に 3 つ渡して 2 つ受けていた）
+
+### 設計ルール（必ず守る）
+- **DEX の値は `lib/dex/market.ts` だけが計算する。** ルートは形にするだけ（GeckoTerminal の形は `lib/dex/geckoterminal.ts`）。ルートで準備金・価格・USD・出来高を計算しない
+- 出どころ: 今の準備金はノード（`getCachedPoolInfo()`）、履歴は `Log` のペアのイベント。`Sync` は Uniswap V2 の `Sync(uint112,uint112)` と SimplePairV2 の `Sync(uint256,uint256)` の両方（データの形は同じ）、取引は `Swap`。`Log` は確定部分まで（先端の 2〜3 分前）なので、「今」の値はノードの準備金で閉じる（ローソク足の最後の足の終値、24 時間の値の終点）。取引者は取引の `from`（`Transaction`）
+- **USD は DEX 自身の価格から**: 設定の安定通貨（`ADDRESSES.STABLECOIN`、**アドレス**で判定。記号では判定しない）は $1、ラップドコインは安定通貨との最も深いプールの率、それ以外のトークンは安定通貨（なければコイン）との最も深いプールの率。プールの USD 価値は、USD 価格が分かる側（アンカー: 安定通貨 → コイン → 価格のあるトークン）の 2 倍（定積のプールは自分の率で両側が同じ価値）。**過去の値はその時点の準備金で**（取引はそのブロックの価格で評価する。今日の価格で過去を換算しない）
+- **分からない値は null。推定しない。** アンカーのないプールの TVL・USD、作成時刻を索引が持たないプールの `pool_created_at` など。画面は null を「--」と出す（`Number(null)` の 0 を出さない。DEX のプール一覧・詳細・分析の画面を直した）
+- 期間（5 分〜24 時間）の始値は「その期間に数える最初の取引の前」の準備金（`reservesAt(points, start - 1)`）。期間の始まりちょうどの取引は期間内に数える。ローソク足も同じ
+- 除外リスト（`blacklist.lpPairs`）のペアは、どの DEX API にも出さない。CMC は `dex.lpTokens` のうち一覧に載るもの（`listedPools()`）
+- 「売り板・買い板」: 基準通貨をプールに売ると得られる値段が bid、買うのにかかる値段が ask（手数料 0.3% 込み）
+- **DB を読む関数は自分で接続する**（`market.ts` は `blockAtOrAfter()` と `contractCreatedAt()` の先頭で `dbConnect()`）。ほかのルートが先に接続していれば動くので、接続を忘れても気づきにくい（TK01 で 10 本が 500、2 本が `{}` を返して見つかった）
+- **ルートの `catch` では `console.error(...)` ではなく `logger.error(...)`。** `next.config.ts` の `removeConsole` が本番ビルドで `console.*(...)` の呼び出しを全部消すので、ルートのエラーはログに何も出ない（`logger` は `console.error` を値として渡すので消えない）。書き換えた DEX のルートは `logger` にした。ほかのルートの `console.error` は残っている
+- **DEX のコントラクトを読むサーバーのルートは `setServerDexConfig()`（`lib/dex/cache-service.ts`）で設定を渡す。** `setMinimalConfig()` は設定を丸ごと置き換え、全ルートで共有される。2026-12-01 まで `/api/dex/pairs` と `/api/dex/tokens` は通貨を渡しておらず、起動後の最初の DEX のリクエストがどちらかだと、ラップドコインがゼロアドレスで 5 分間キャッシュされ、ペア一覧の向きが逆になり（VBCG/VBC が WVBC/VBCG 0.577 に）、トークン情報のキャッシュに「WVBC」の表示名が残った（r40 で `/api/dex/config` だけ直した不具合の残り）
+- テスト: `tests/api/dex-market.test.ts`（3 プールの小さなチェーン: 取引の当時の価格での評価・期間の値・ローソク足・日ごとの TVL・各 API の形・除外リスト・板の向き）、`tests/api/dex-config.test.ts`（`setServerDexConfig()`）
+
+### TK01 で確かめたこと（2026-12-01）
+- 65 個の DEX の API を変更前後で比べた（`~/tokens-refactor/dex-snap.sh`、`dex-before/` と `dex-after2/`）: 今の価格・準備金・TVL（$17,997.37）は一致。違いは上に挙げた作った値・壊れた値だけ。GeckoTerminal の取引は 0 件 → 297 件（全履歴、取引者と当時の USD 額）、CMC の trades は `[]` → 100 件、DefiLlama の履歴は乱数から階段状の実データ（20,173 → 17,997。変わり目は実際のスワップの日 11-08・11-17〜18・11-20）
+- 画面（headless Chromium）: スワップ画面のチャートのヘッダーが「VBCG/VBC 1.7330 VBC（$0.001403）」でローソク足と一致、USDT/VBC の日足は 10-22 の急落と 11 月の回復を描き、最後の足が現在値 1,235.41 で終わる（旧版は最後の約定価格 1,184.54 で終わり、ヘッダーと食い違っていた）。プール一覧・詳細・分析に NaN やエラーはない
+
+### 本番反映時の注意
+- DB には書かない（`DexSwap` は残す。価格ジョブはもう書かない）。設定の変更も要らない
+- 反映後、`/api/dex/geckoterminal/pools`・`/api/dex/cmc/summary`・`/api/dex/chart/<VBC/USDT のペア>` が 200 で、summary が `{}` でないこと。スワップ画面のヘッダーの価格とチャートの向きが一致していること
 
 ## 新機能（2026-12-01）: Etherscan / Blockscout 互換の追加
 
@@ -942,7 +975,7 @@ Next.js を 16.4.6 に更新（16.4.4 以下に中程度の勧告 7 件）。`np
 
 ### 設計ルール（必ず守る）
 - **モデルは `models/index.ts` のみ**。API ルートやツールに inline の `mongoose.models.X || mongoose.model('X', schema)` を書かない（`grep -rn "mongoose.model("` が models/index.ts 以外で 0 件であること）。モデルは `@/models/index` から import する（別名の `lib/models.ts` は 2026-11 に削除）
-- **コレクション名は `{ collection }` で明示**し、本番実在名（Block, Transaction, Account, Contract, Market, DexSwap, VerificationJob, tokens, tokentransfers, tokenholders, scan_progress）に合わせる。`tests/db/model-collections.test.ts` の allowlist を更新しない限り新しい名前は使えない
+- **コレクション名は `{ collection }` で明示**し、本番実在名（Block, Transaction, Account, Contract, Market, VerificationJob, tokens, tokentransfers, tokenholders, scan_progress, InternalTransaction, Log）に合わせる。`tests/db/model-collections.test.ts` の allowlist を更新しない限り新しい名前は使えない
 - **インデックスはスキーマで定義**し、実クエリ（`find` / `findOne` / `aggregate` / `sort` のキー）に根拠があるものだけ持つ。根拠は `models/index.ts` のコメントと README「Database Indexes」に記載
 - **`autoIndex` は false のまま**。作成は `ensureIndexes()`（models/index.ts）が行い、呼び出すのは DB に書くツールだけ（sync、tokens、internal-txs、logs、richlist、price、repair-chain、backfill-uncle-rewards、flag-spam-tokens、rescan-contracts、add-token）。Next.js（app/）からは呼ばない
 - **`Model.syncIndexes()` は使わない**（スキーマにないインデックスを削除する）。`background: true` も渡さない（MongoDB 4.2 以降無視）

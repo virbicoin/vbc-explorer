@@ -1,11 +1,14 @@
 import { NextResponse } from 'next/server';
 import { loadConfig, getNetworkName } from '@/lib/config';
-import { getExternalPriceData } from '@/lib/dex/external-price';
-import { headers } from 'next/headers';
+import { getWrappedNativeAddress } from '@/lib/dex/cache-service';
+import { displaySymbol, marketSnapshot } from '@/lib/dex/market';
+import { logger } from '@/lib/logger';
 
 /**
- * DefiLlama Protocol Info API
- * Returns protocol information in DefiLlama-compatible format
+ * DefiLlama Protocol Info API: the DEX with its TVL and pools (lib/dex/market.ts). A pool with
+ * neither the stablecoin, the native coin nor a priced token has no TVL and is not listed. Until
+ * 2026-12 this fetched /api/dex/pairs over HTTP from the host the request named, and valued such
+ * pools at the native price per token of either side.
  *
  * GET /api/dex/defillama
  */
@@ -13,124 +16,31 @@ import { headers } from 'next/headers';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-// Helper function to get base URL
-async function getBaseUrl(): Promise<string> {
-  const headersList = await headers();
-  const host = headersList.get('host') || 'localhost:3000';
-  const protocol = headersList.get('x-forwarded-proto') || 'http';
-  return `${protocol}://${host}`;
-}
-
 export async function GET() {
   try {
     const config = loadConfig();
     const nativeSymbol = config.currency?.symbol || 'ETH';
     const chainName = getNetworkName();
+    const snapshot = await marketSnapshot();
+    const wrapped = getWrappedNativeAddress();
 
-    // Get external price data
-    const priceData = await getExternalPriceData();
-    const nativePriceUsd = priceData.nativePriceUsd;
-
-    // Get pool data from pairs API
-    let totalTvlUsd = priceData.totalTvlUsd; // Use DefiLlama TVL if available
-    let pools: Array<{
-      pool: string;
-      chain: string;
-      project: string;
-      symbol: string;
-      tvlUsd: number;
-      underlyingTokens: string[];
-    }> = [];
-
-    try {
-      const baseUrl = await getBaseUrl();
-      const pairsResponse = await fetch(`${baseUrl}/api/dex/pairs`, {
-        cache: 'no-store',
+    const pools = snapshot.pools
+      .filter((pool) => pool.tvlUsd !== null)
+      .map((pool) => {
+        // the pair named as /api/dex/pairs names it: the token that is not the native coin first
+        const [base, quote] =
+          pool.token0.address === wrapped ? [pool.token1, pool.token0] : [pool.token0, pool.token1];
+        return {
+          pool: pool.address,
+          chain: chainName,
+          project: `${chainName} DEX`,
+          symbol: `${displaySymbol(base)}/${displaySymbol(quote)}`,
+          tvlUsd: pool.tvlUsd!,
+          underlyingTokens: [base.address, quote.address],
+        };
       });
+    const totalTvlUsd = pools.reduce((sum, pool) => sum + pool.tvlUsd, 0);
 
-      if (pairsResponse.ok) {
-        const pairsData = await pairsResponse.json();
-        const pairsArray = pairsData.data?.pairs || pairsData.data || [];
-        const wrappedNativeAddress = pairsData.data?.wrappedNativeAddress?.toLowerCase() || '';
-
-        // Get known stablecoin symbols
-        const STABLECOIN_SYMBOLS = new Set(['USDT', 'USDC', 'DAI', 'BUSD']);
-
-        if (Array.isArray(pairsArray) && pairsArray.length > 0) {
-          let calculatedTvl = 0;
-
-          pools = pairsArray.map(
-            (pair: {
-              address: string;
-              name: string;
-              reserve0: string;
-              reserve1: string;
-              baseToken: { address: string; symbol: string; decimals: number };
-              quoteToken: { address: string; symbol: string; decimals: number };
-            }) => {
-              // Calculate TVL from reserves
-              // pair.reserve0 and pair.reserve1 are strings representing token amounts
-              const baseDecimals = pair.baseToken?.decimals || 18;
-              const quoteDecimals = pair.quoteToken?.decimals || 18;
-
-              // Safely parse reserves as BigInt from string
-              const reserve0Raw = String(pair.reserve0 || '0');
-              const reserve1Raw = String(pair.reserve1 || '0');
-
-              const reserve0 = Number(BigInt(reserve0Raw)) / Math.pow(10, baseDecimals);
-              const reserve1 = Number(BigInt(reserve1Raw)) / Math.pow(10, quoteDecimals);
-
-              let tvlUsd: number;
-
-              // Check token types
-              const baseIsStablecoin = STABLECOIN_SYMBOLS.has(
-                pair.baseToken?.symbol?.toUpperCase()
-              );
-              const quoteIsStablecoin = STABLECOIN_SYMBOLS.has(
-                pair.quoteToken?.symbol?.toUpperCase()
-              );
-              const quoteIsNative =
-                pair.quoteToken?.address?.toLowerCase() === wrappedNativeAddress;
-
-              if (baseIsStablecoin) {
-                // Base token is stablecoin, use its reserve * 2
-                tvlUsd = reserve0 * 2;
-              } else if (quoteIsStablecoin) {
-                // Quote token is stablecoin, use its reserve * 2
-                tvlUsd = reserve1 * 2;
-              } else if (quoteIsNative) {
-                // Quote token is wrapped native, calculate from native price
-                tvlUsd = reserve1 * nativePriceUsd * 2;
-              } else {
-                // Fallback: estimate from native price
-                tvlUsd = (reserve0 + reserve1) * nativePriceUsd;
-              }
-
-              calculatedTvl += tvlUsd;
-
-              return {
-                pool: pair.address,
-                chain: chainName,
-                project: `${chainName} DEX`,
-                symbol: pair.name,
-                tvlUsd: tvlUsd,
-                underlyingTokens: [pair.baseToken?.address, pair.quoteToken?.address].filter(
-                  Boolean
-                ),
-              };
-            }
-          );
-
-          // Always use our calculated TVL
-          totalTvlUsd = calculatedTvl;
-        }
-      }
-    } catch (fetchError) {
-      console.error('Fetch error:', fetchError);
-      // Continue with external TVL data
-    }
-
-    // DefiLlama-compatible protocol response
     const response = {
       id: `${chainName.toLowerCase()}-dex`,
       name: `${chainName} DEX`,
@@ -138,9 +48,7 @@ export async function GET() {
       category: 'Dexes',
       chains: [chainName],
       tvl: totalTvlUsd,
-      chainTvls: {
-        [chainName]: totalTvlUsd,
-      },
+      chainTvls: { [chainName]: totalTvlUsd },
       url: config.explorer?.url || '',
       description: `Native DEX on ${chainName} blockchain`,
       logo: `/img/${nativeSymbol}.svg`,
@@ -149,7 +57,7 @@ export async function GET() {
       twitter: config.social?.x || null,
       discord: config.social?.discord || null,
       telegram: config.social?.telegram || null,
-      pools: pools,
+      pools,
       timestamp: Math.floor(Date.now() / 1000),
     };
 
@@ -162,7 +70,7 @@ export async function GET() {
       },
     });
   } catch (error) {
-    console.error('DefiLlama API error:', error);
+    logger.error('DefiLlama API error:', { error: error });
     return NextResponse.json({ error: 'Failed to fetch protocol data' }, { status: 500 });
   }
 }

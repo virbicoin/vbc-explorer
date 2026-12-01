@@ -1,16 +1,20 @@
 #!/usr/bin/env node
 /**
- * Price & DEX Swap Sync Tool (Optimized)
+ * Price Tool: the native coin's USD price into `Market`
  *
  * Price sources (priority order, each switched in `currency.priceApi`):
  * 1. CoinGecko (if enabled)
  * 2. CoinMarketCap (if enabled)
  * 3. Coinpaprika (if enabled)
  * 4. DEX on-chain price (unless disabled): the wrapped native / stablecoin pool
+ *
+ * The DEX's trades are not copied here: the DEX APIs read the pairs' Swap and Sync events from
+ * the event log index (lib/dex/market.ts). Until 2026-12 this tool also copied Swap events into
+ * `DexSwap`, starting 5,000 blocks before it first ran and only for the configured pools.
  */
 
 import '../lib/env'; // .env / .env.local before any other module reads process.env
-import { Market, DexSwap } from '../models/index';
+import { Market } from '../models/index';
 import mongoose from 'mongoose';
 import { connectDB, ensureIndexesOnStartup } from '../models/index';
 import {
@@ -21,8 +25,7 @@ import {
   CurrencyConfig,
 } from '../lib/config';
 import { loadDexSettingsFromChain } from '../lib/dex/cache-service';
-import { formatUnits, parseAbiItem } from 'viem';
-import { callContract, getClient } from '../lib/web3/provider';
+import { callContract } from '../lib/web3/provider';
 import {
   PAIR_VIEW_ABI,
   configuredAddress,
@@ -35,15 +38,9 @@ const config: AppConfig = loadConfig();
 const currencyConfig: CurrencyConfig = getCurrencyConfig();
 
 // Sync Configuration
-const DEX_BATCH_SIZE = 500; // Reduced for better memory usage
-const DEX_SYNC_INTERVAL = 15000; // 15 seconds
 const PRICE_UPDATE_INTERVAL = config.priceUpdateInterval || 5 * 60 * 1000;
-const MEMORY_LIMIT_MB = parseInt(process.env.MEMORY_LIMIT_MB || '256');
 
 // ABIs (minimal)
-const SWAP_EVENT = parseAbiItem(
-  'event Swap(address indexed sender, uint256 amount0In, uint256 amount1In, uint256 amount0Out, uint256 amount1Out, address indexed to)'
-);
 const ERC20_ABI = ['function decimals() external view returns (uint8)'];
 
 // ============================================
@@ -77,26 +74,14 @@ interface PairInfo {
 
 const priceCache: { data: PriceData | null; timestamp: number } = { data: null, timestamp: 0 };
 const pairInfoCache = new Map<string, PairInfo>();
-const tokenPriceCache = new Map<string, { price: number; timestamp: number }>();
 const PRICE_CACHE_TTL = 60000; // 1 minute
 const PAIR_INFO_CACHE_TTL = 30 * 60 * 1000; // 30 minutes
-const TOKEN_PRICE_CACHE_TTL = 60000; // 1 minute
 
 // ============================================
 // Utility Functions
 // ============================================
 const log = (msg: string) => {
   if (!(config.quiet || config.general?.quiet)) console.log(msg);
-};
-
-const checkMemory = (): boolean => {
-  const usedMB = Math.round(process.memoryUsage().heapUsed / 1024 / 1024);
-  if (usedMB > MEMORY_LIMIT_MB) {
-    log(`⚠️ Memory: ${usedMB}MB/${MEMORY_LIMIT_MB}MB`);
-    if (global.gc) global.gc();
-    return false;
-  }
-  return true;
 };
 
 const initDB = async (): Promise<void> => {
@@ -378,231 +363,6 @@ async function getPairInfo(pairAddress: string): Promise<PairInfo | null> {
  * Get token price in USD from pool data
  * Caches prices to avoid repeated RPC calls
  */
-async function getTokenPriceFromPool(tokenAddress: string, nativePrice: number): Promise<number> {
-  const normalized = tokenAddress.toLowerCase();
-  const usdt = (config.dex?.tokens?.usdt?.address || '').toLowerCase();
-  const wrappedNative = (config.dex?.wrappedNative?.address || '').toLowerCase();
-
-  // Stablecoin
-  if (normalized === usdt) return 1.0;
-
-  // Wrapped native
-  if (normalized === wrappedNative) return nativePrice;
-
-  // Check cache
-  const cached = tokenPriceCache.get(normalized);
-  if (cached && Date.now() - cached.timestamp < TOKEN_PRICE_CACHE_TTL) {
-    return cached.price;
-  }
-
-  // Look through pools to find price
-  const lpAddresses = getLPAddresses();
-
-  for (const lpAddress of lpAddresses) {
-    try {
-      const pairInfo = await getPairInfo(lpAddress);
-      if (!pairInfo) continue;
-
-      const { token0, token1, decimals0, decimals1 } = pairInfo;
-      const isToken0 = token0 === normalized;
-      const isToken1 = token1 === normalized;
-
-      if (!isToken0 && !isToken1) continue;
-
-      const pairedToken = isToken0 ? token1 : token0;
-
-      // Get reserves
-      const reserves = await callContract(PAIR_VIEW_ABI, lpAddress, 'getReserves');
-      const r0 = Number(formatUnits(BigInt(reserves[0]), decimals0));
-      const r1 = Number(formatUnits(BigInt(reserves[1]), decimals1));
-
-      if (r0 <= 0 || r1 <= 0) continue;
-
-      // Calculate price based on paired token
-      let price = 0;
-
-      if (pairedToken === usdt) {
-        // Paired with stablecoin
-        price = isToken0 ? r1 / r0 : r0 / r1;
-      } else if (pairedToken === wrappedNative && nativePrice > 0) {
-        // Paired with wrapped native
-        const priceInNative = isToken0 ? r1 / r0 : r0 / r1;
-        price = priceInNative * nativePrice;
-      }
-
-      if (price > 0) {
-        tokenPriceCache.set(normalized, { price, timestamp: Date.now() });
-        return price;
-      }
-    } catch {
-      continue;
-    }
-  }
-
-  // Cache 0 price to avoid repeated lookups
-  tokenPriceCache.set(normalized, { price: 0, timestamp: Date.now() });
-  return 0;
-}
-
-async function getLastSyncedBlock(pairAddress: string): Promise<number> {
-  const last = await DexSwap.findOne({ pair: pairAddress })
-    .sort({ blockNumber: -1 })
-    .select('blockNumber')
-    .lean();
-  return last?.blockNumber || 0;
-}
-
-async function processSwapEvents(
-  pairAddress: string,
-  fromBlock: number,
-  toBlock: number,
-  nativePrice: number
-): Promise<number> {
-  const pairInfo = await getPairInfo(pairAddress);
-  if (!pairInfo) return 0;
-
-  const { token0, token1, decimals0, decimals1 } = pairInfo;
-  const wrappedNative = (config.dex?.wrappedNative?.address || '').toLowerCase();
-  const usdt = (config.dex?.tokens?.usdt?.address || '').toLowerCase();
-
-  try {
-    const events = await getClient().getLogs({
-      address: pairAddress as `0x${string}`,
-      event: SWAP_EVENT,
-      fromBlock: BigInt(fromBlock),
-      toBlock: BigInt(toBlock),
-      // only logs that decode as the Swap event
-      strict: true,
-    });
-    if (events.length === 0) return 0;
-
-    log(`  ${pairAddress.slice(0, 10)}... ${events.length} swaps`);
-
-    // Batch process events
-    const bulkOps = [];
-
-    for (const event of events) {
-      try {
-        const block = await getClient()
-          .getBlock({ blockNumber: event.blockNumber })
-          .catch(() => null);
-        if (!block) continue;
-
-        const { sender, to, amount0In, amount1In, amount0Out, amount1Out } = event.args;
-
-        const a0In = Number(formatUnits(BigInt(amount0In), decimals0));
-        const a1In = Number(formatUnits(BigInt(amount1In), decimals1));
-        const a0Out = Number(formatUnits(BigInt(amount0Out), decimals0));
-        const a1Out = Number(formatUnits(BigInt(amount1Out), decimals1));
-
-        // Calculate amountUSD based on token types
-        let amountUSD = 0;
-        if (token0 === usdt) {
-          // Token0 is stablecoin - use its amount directly
-          amountUSD = Math.max(a0In, a0Out);
-        } else if (token1 === usdt) {
-          // Token1 is stablecoin - use its amount directly
-          amountUSD = Math.max(a1In, a1Out);
-        } else if (token0 === wrappedNative) {
-          // Token0 is native - use native price
-          amountUSD = Math.max(a0In, a0Out) * nativePrice;
-        } else if (token1 === wrappedNative) {
-          // Token1 is native - use native price
-          amountUSD = Math.max(a1In, a1Out) * nativePrice;
-        } else {
-          // Neither token is stablecoin or native
-          // Get actual token prices from pools
-          try {
-            const [price0, price1] = await Promise.all([
-              getTokenPriceFromPool(token0, nativePrice),
-              getTokenPriceFromPool(token1, nativePrice),
-            ]);
-
-            const usd0 = Math.max(a0In, a0Out) * price0;
-            const usd1 = Math.max(a1In, a1Out) * price1;
-
-            // Use the maximum of the two sides as volume
-            amountUSD = Math.max(usd0, usd1);
-          } catch {
-            // If price lookup fails, use 0
-            amountUSD = 0;
-          }
-        }
-
-        bulkOps.push({
-          updateOne: {
-            filter: { hash: event.transactionHash, pair: pairAddress },
-            update: {
-              $set: {
-                hash: event.transactionHash,
-                blockNumber: Number(event.blockNumber),
-                timestamp: Number(block.timestamp),
-                pair: pairAddress,
-                sender: sender.toLowerCase(),
-                to: to.toLowerCase(),
-                amount0In: amount0In.toString(),
-                amount1In: amount1In.toString(),
-                amount0Out: amount0Out.toString(),
-                amount1Out: amount1Out.toString(),
-                token0,
-                token1,
-                amountUSD,
-                priceUSD: nativePrice,
-              },
-            },
-            upsert: true,
-          },
-        });
-      } catch {
-        // Skip problematic event
-      }
-    }
-
-    // Bulk write for better performance
-    if (bulkOps.length > 0) {
-      await DexSwap.bulkWrite(bulkOps, { ordered: false });
-    }
-
-    return events.length;
-  } catch (error) {
-    console.error(`Error processing ${pairAddress}:`, error);
-    return 0;
-  }
-}
-
-const syncDexSwaps = async (nativePrice: number): Promise<void> => {
-  if (!getFeatures().dex || !checkMemory()) return;
-
-  const lpAddresses = getLPAddresses();
-  if (lpAddresses.length === 0) return;
-
-  try {
-    const currentBlock = Number(await getClient().getBlockNumber());
-    let totalEvents = 0;
-
-    for (const pairAddress of lpAddresses) {
-      const lastBlock = await getLastSyncedBlock(pairAddress);
-      const startBlock = lastBlock > 0 ? lastBlock + 1 : currentBlock - 5000;
-
-      if (startBlock > currentBlock) continue;
-
-      for (let from = startBlock; from <= currentBlock; from += DEX_BATCH_SIZE) {
-        const to = Math.min(from + DEX_BATCH_SIZE - 1, currentBlock);
-        totalEvents += await processSwapEvents(pairAddress, from, to, nativePrice);
-
-        // Memory check between batches
-        if (!checkMemory()) {
-          await new Promise((r) => setTimeout(r, 1000));
-        }
-      }
-    }
-
-    if (totalEvents > 0) log(`✅ Synced ${totalEvents} swaps`);
-  } catch (error) {
-    console.error('❌ DEX sync error:', error);
-  }
-};
-
 // ============================================
 // Database Operations
 // ============================================
@@ -629,44 +389,27 @@ const getLatestPrice = async (): Promise<PriceData | null> => {
 const startPriceMonitoring = async (): Promise<void> => {
   const symbol = currencyConfig?.symbol || 'CRYPTO';
   console.log(`💰 Starting ${symbol} price monitoring`);
-  console.log(`⏰ Price: ${PRICE_UPDATE_INTERVAL / 1000}s, DEX: ${DEX_SYNC_INTERVAL / 1000}s`);
-
-  let lastPrice = 0;
+  console.log(`⏰ Price: ${PRICE_UPDATE_INTERVAL / 1000}s`);
 
   // Initial fetch
   const initial = await fetchCryptoPrice();
-  if (initial) {
-    await updatePriceData(initial);
-    lastPrice = initial.quoteUSD;
-    await syncDexSwaps(lastPrice);
-  }
+  if (initial) await updatePriceData(initial);
 
   // Price updates
   setInterval(async () => {
     try {
       const price = await fetchCryptoPrice();
-      if (price) {
-        await updatePriceData(price);
-        lastPrice = price.quoteUSD;
-      }
+      if (price) await updatePriceData(price);
     } catch (e) {
       console.error('❌ Price update error:', e);
     }
   }, PRICE_UPDATE_INTERVAL);
-
-  // DEX sync
-  setInterval(async () => {
-    if (lastPrice > 0) await syncDexSwaps(lastPrice);
-  }, DEX_SYNC_INTERVAL);
 };
 
 const runOnce = async (): Promise<void> => {
   log('🔄 One-time sync...');
   const price = await fetchCryptoPrice();
-  if (price) {
-    await updatePriceData(price);
-    await syncDexSwaps(price.quoteUSD);
-  }
+  if (price) await updatePriceData(price);
   process.exit(0);
 };
 
@@ -694,7 +437,7 @@ const main = async (args: string[] = process.argv.slice(2)): Promise<void> => {
     await showCurrentPrice();
   } else if (args.includes('--help') || args.includes('-h')) {
     console.log(`
-💰 Price & DEX Sync Tool
+💰 Price Tool
 
 Usage:
   npm run price              # Start monitoring

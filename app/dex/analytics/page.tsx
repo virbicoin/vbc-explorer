@@ -17,9 +17,10 @@ import {
 interface Pool {
   address: string;
   name: string;
-  tvl: number;
-  volume24h: number;
-  fees24h: number;
+  /** null: the pool has no USD value (no stablecoin, native coin or priced token in it) */
+  tvl: number | null;
+  volume24h: number | null;
+  fees24h: number | null;
   /** The logos of the pool's two tokens, in the order of its name. */
   logos: Array<string | undefined>;
 }
@@ -36,6 +37,12 @@ interface DexStats {
   priceSource: string;
   tvlSource: string;
 }
+
+/** A USD amount, or "--" when the pool has no USD value. */
+const usd = (value: number | null) =>
+  value === null
+    ? '--'
+    : `$${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export default function AnalyticsPage() {
   const [stats, setStats] = useState<DexStats | null>(null);
@@ -78,20 +85,22 @@ export default function AnalyticsPage() {
             attributes: {
               name: string;
               address: string;
-              reserve_in_usd: string;
-              volume_usd?: { h24?: string };
+              reserve_in_usd: string | null;
+              volume_usd?: { h24?: string | null };
             };
             relationships?: {
               base_token?: { data?: { id?: string } };
               quote_token?: { data?: { id?: string } };
             };
           }) => {
-            const tvl = parseFloat(pool.attributes.reserve_in_usd);
-            const volume24h = parseFloat(pool.attributes.volume_usd?.h24 || '0');
-            const fees24h = volume24h * 0.003; // 0.3% fee
-            totalTVL += tvl;
-            totalVolume24h += volume24h;
-            totalFees24h += fees24h;
+            const amount = (value: string | null | undefined) =>
+              value === null || value === undefined ? null : Number(value);
+            const tvl = amount(pool.attributes.reserve_in_usd);
+            const volume24h = amount(pool.attributes.volume_usd?.h24);
+            const fees24h = volume24h === null ? null : volume24h * 0.003; // 0.3% fee
+            totalTVL += tvl ?? 0;
+            totalVolume24h += volume24h ?? 0;
+            totalFees24h += fees24h ?? 0;
             return {
               address: pool.attributes.address,
               name: pool.attributes.name,
@@ -107,7 +116,7 @@ export default function AnalyticsPage() {
         );
 
         // Sort by TVL
-        pools.sort((a, b) => b.tvl - a.tvl);
+        pools.sort((a, b) => (b.tvl ?? -1) - (a.tvl ?? -1));
 
         // Get native price and TVL from external sources
         let nativePrice = 0;
@@ -333,26 +342,10 @@ export default function AnalyticsPage() {
                         </Link>
                       </td>
                       <td className="px-6 py-4 text-right text-white font-medium">
-                        $
-                        {pool.tvl.toLocaleString(undefined, {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}
+                        {usd(pool.tvl)}
                       </td>
-                      <td className="px-6 py-4 text-right text-gray-400">
-                        $
-                        {pool.volume24h.toLocaleString(undefined, {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}
-                      </td>
-                      <td className="px-6 py-4 text-right text-gray-400">
-                        $
-                        {pool.fees24h.toLocaleString(undefined, {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}
-                      </td>
+                      <td className="px-6 py-4 text-right text-gray-400">{usd(pool.volume24h)}</td>
+                      <td className="px-6 py-4 text-right text-gray-400">{usd(pool.fees24h)}</td>
                     </tr>
                   );
                 })}

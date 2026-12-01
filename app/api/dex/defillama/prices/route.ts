@@ -1,22 +1,19 @@
 import { NextResponse } from 'next/server';
 import { loadConfig, getNetworkName } from '@/lib/config';
-import {
-  getNativePriceFromDex,
-  getSecondaryPriceFromDex,
-  getTokenPriceUsd,
-  ADDRESSES,
-  isStablecoin,
-} from '@/lib/dex/priceUtils';
-import { getLPAddresses, getCachedPoolInfo, getCachedTokenInfo } from '@/lib/dex/cache-service';
+import { ADDRESSES } from '@/lib/dex/priceUtils';
+import { marketSnapshot, tokenUsd } from '@/lib/dex/market';
+import type { TokenInfo } from '@/lib/dex/cache-service';
+import { logger } from '@/lib/logger';
 
 /**
- * DefiLlama Prices API
- * Returns token prices in DefiLlama-compatible format
+ * DefiLlama Prices API (like DefiLlama's `GET /prices/current/{coins}`): the USD price of the
+ * native coin and of every token in the listed pools that the DEX prices (lib/dex/market.ts),
+ * with the decimals and symbol the token contract gives. A token the DEX does not price is left
+ * out. `confidence` is 0.99 for the stablecoin and the native coin, 0.9 for a token priced
+ * through a pool against them. Until 2026-12 the stablecoin's decimals were 6 unless config.json
+ * said otherwise.
  *
  * GET /api/dex/defillama/prices
- *
- * This endpoint provides data compatible with DefiLlama's coins API
- * Format similar to: GET /prices/current/{coins}
  */
 
 export const dynamic = 'force-dynamic';
@@ -30,131 +27,53 @@ interface TokenPrice {
   confidence: number;
 }
 
-interface PricesResponse {
-  coins: Record<string, TokenPrice>;
-}
-
 export async function GET() {
   try {
     const config = loadConfig();
-    const nativeSymbol = config.currency?.symbol || 'ETH';
-    const chainName = getNetworkName();
-
-    // Get native and secondary token prices from DEX (not external API)
-    const [nativePriceUsd, secondaryPriceUsd] = await Promise.all([
-      getNativePriceFromDex(),
-      getSecondaryPriceFromDex(),
-    ]);
-
-    const coins: Record<string, TokenPrice> = {};
+    const chain = getNetworkName().toLowerCase();
     const timestamp = Math.floor(Date.now() / 1000);
+    const snapshot = await marketSnapshot();
+    const coins: Record<string, TokenPrice> = {};
 
-    // Native token (zero address)
-    coins[`${chainName.toLowerCase()}:${ADDRESSES.NATIVE}`] = {
-      decimals: config.currency?.decimals || 18,
-      symbol: nativeSymbol,
-      price: nativePriceUsd,
-      timestamp: timestamp,
-      confidence: nativePriceUsd > 0 ? 0.99 : 0,
-    };
-
-    // Wrapped native token
-    coins[`${chainName.toLowerCase()}:${ADDRESSES.WRAPPED_NATIVE}`] = {
-      decimals: 18,
-      symbol: `W${nativeSymbol}`,
-      price: nativePriceUsd,
-      timestamp: timestamp,
-      confidence: nativePriceUsd > 0 ? 0.99 : 0,
-    };
-
-    // Secondary token (reward token)
-    const secondarySymbol = config.dex?.rewardToken?.symbol || 'REWARD';
-    coins[`${chainName.toLowerCase()}:${ADDRESSES.SECONDARY}`] = {
-      decimals: 18,
-      symbol: secondarySymbol,
-      price: secondaryPriceUsd,
-      timestamp: timestamp,
-      confidence: secondaryPriceUsd > 0 ? 0.9 : 0,
-    };
-
-    // Stablecoin
-    const stablecoinSymbol = config.dex?.usdt?.symbol || 'USDT';
-    coins[`${chainName.toLowerCase()}:${ADDRESSES.STABLECOIN}`] = {
-      decimals: config.dex?.usdt?.decimals || 6,
-      symbol: stablecoinSymbol,
-      price: 1.0, // Stablecoin is always 1.0
-      timestamp: timestamp,
-      confidence: 0.99,
-    };
-
-    // Calculate other token prices from DEX pairs
-    try {
-      const lpAddresses = await getLPAddresses();
-      const processedTokens = new Set([
-        ADDRESSES.NATIVE,
-        ADDRESSES.WRAPPED_NATIVE,
-        ADDRESSES.SECONDARY,
-        ADDRESSES.STABLECOIN,
-      ]);
-
-      for (const lpAddress of lpAddresses) {
-        try {
-          const poolInfo = await getCachedPoolInfo(lpAddress);
-          if (!poolInfo) continue;
-
-          const { token0, token1, reserve0, reserve1 } = poolInfo;
-
-          // Process token0 if not already processed
-          const token0Addr = token0.address.toLowerCase();
-          if (!processedTokens.has(token0Addr)) {
-            const tokenPrice = await getTokenPriceUsd(token0Addr);
-            if (tokenPrice > 0) {
-              coins[`${chainName.toLowerCase()}:${token0Addr}`] = {
-                decimals: token0.decimals,
-                symbol: token0.symbol,
-                price: tokenPrice,
-                timestamp: timestamp,
-                confidence: tokenPrice > 0 ? 0.9 : 0,
-              };
-              processedTokens.add(token0Addr);
-            }
-          }
-
-          // Process token1 if not already processed
-          const token1Addr = token1.address.toLowerCase();
-          if (!processedTokens.has(token1Addr)) {
-            const tokenPrice = await getTokenPriceUsd(token1Addr);
-            if (tokenPrice > 0) {
-              coins[`${chainName.toLowerCase()}:${token1Addr}`] = {
-                decimals: token1.decimals,
-                symbol: token1.symbol,
-                price: tokenPrice,
-                timestamp: timestamp,
-                confidence: tokenPrice > 0 ? 0.9 : 0,
-              };
-              processedTokens.add(token1Addr);
-            }
-          }
-        } catch {
-          continue;
-        }
-      }
-    } catch (fetchError) {
-      console.error('Error calculating token prices:', fetchError);
+    const core = new Set([ADDRESSES.STABLECOIN, ADDRESSES.WRAPPED_NATIVE].filter(Boolean));
+    if (snapshot.nativeUsd !== null) {
+      coins[`${chain}:${ADDRESSES.NATIVE}`] = {
+        decimals: config.currency?.decimals || 18,
+        symbol: config.currency?.symbol || 'ETH',
+        price: snapshot.nativeUsd,
+        timestamp,
+        confidence: 0.99,
+      };
+    }
+    const tokens = new Map<string, TokenInfo>();
+    for (const pool of snapshot.pools) {
+      for (const token of [pool.token0, pool.token1]) tokens.set(token.address, token);
+    }
+    for (const token of tokens.values()) {
+      const price = await tokenUsd(token.address);
+      if (price === null) continue;
+      coins[`${chain}:${token.address}`] = {
+        decimals: token.decimals,
+        symbol: token.symbol,
+        price,
+        timestamp,
+        confidence: core.has(token.address) ? 0.99 : 0.9,
+      };
     }
 
-    const response: PricesResponse = { coins };
-
-    return NextResponse.json(response, {
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type',
-        'Cache-Control': 'public, max-age=60', // 1 minute cache for prices
-      },
-    });
+    return NextResponse.json(
+      { coins },
+      {
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, OPTIONS',
+          'Access-Control-Allow-Headers': 'Content-Type',
+          'Cache-Control': 'public, max-age=60', // 1 minute cache for prices
+        },
+      }
+    );
   } catch (error) {
-    console.error('DefiLlama prices API error:', error);
+    logger.error('DefiLlama prices API error:', { error: error });
     return NextResponse.json({ coins: {} }, { status: 500 });
   }
 }

@@ -1,24 +1,22 @@
 import { NextResponse } from 'next/server';
 import { loadConfig, getNetworkName } from '@/lib/config';
-import { getExternalPriceData } from '@/lib/dex/external-price';
+import { tvlHistory } from '@/lib/dex/market';
+import { logger } from '@/lib/logger';
 
 /**
- * DefiLlama Historical TVL API
- * Returns historical TVL data in DefiLlama-compatible format
+ * DefiLlama Historical TVL API (DefiLlama's `/protocol/{protocol}` format)
  *
  * GET /api/dex/defillama/historical
  *
- * This endpoint provides data compatible with DefiLlama's historical TVL API
- * Format: GET /protocol/{protocol}
+ * The listed pools' USD value at 00:00 UTC of each of the last 30 days and now, from the pools'
+ * reserves and the DEX's own prices at those moments (lib/dex/market.ts). Until 2026-12 this
+ * answered the current TVL with random variance and a made-up upward trend.
  */
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-interface HistoricalTvl {
-  date: number; // Unix timestamp
-  totalLiquidityUSD: number;
-}
+const DAYS = 30;
 
 export async function GET() {
   try {
@@ -26,47 +24,23 @@ export async function GET() {
     const nativeSymbol = config.currency?.symbol || 'ETH';
     const chainName = getNetworkName();
 
-    // Get external price data
-    const priceData = await getExternalPriceData();
-    const totalTvlUsd = priceData.totalTvlUsd;
+    const history = await tvlHistory(DAYS);
+    const tvl = history[history.length - 1].tvlUsd;
 
-    const now = Math.floor(Date.now() / 1000);
-    const dayInSeconds = 86400;
-
-    // Generate historical data (in production, this would come from database)
-    // For now, create synthetic historical data based on current TVL
-    const historicalTvl: HistoricalTvl[] = [];
-
-    // Generate 30 days of historical data
-    for (let i = 30; i >= 0; i--) {
-      const date = now - i * dayInSeconds;
-      // Add some variance to make it look realistic
-      const variance = 1 + (Math.random() - 0.5) * 0.1; // ±5% variance
-      const tvl = totalTvlUsd * variance * (0.8 + (30 - i) * 0.007); // Slight upward trend
-
-      historicalTvl.push({
-        date: date,
-        totalLiquidityUSD: tvl,
-      });
-    }
-
-    // Response in DefiLlama protocol format
     const response = {
       id: `${chainName.toLowerCase()}-dex`,
       name: `${chainName} DEX`,
       symbol: nativeSymbol,
       category: 'Dexes',
       chains: [chainName],
-      currentChainTvls: {
-        [chainName]: totalTvlUsd,
-      },
+      currentChainTvls: { [chainName]: tvl },
       chainTvls: {
         [chainName]: {
-          tvl: historicalTvl,
-          tokens: [], // Token breakdown would go here
+          tvl: history.map((point) => ({ date: point.date, totalLiquidityUSD: point.tvlUsd })),
+          tokens: [],
         },
       },
-      tvl: totalTvlUsd,
+      tvl,
     };
 
     return NextResponse.json(response, {
@@ -78,7 +52,7 @@ export async function GET() {
       },
     });
   } catch (error) {
-    console.error('DefiLlama historical API error:', error);
+    logger.error('DefiLlama historical API error:', { error: error });
     return NextResponse.json({ error: 'Failed to fetch historical data' }, { status: 500 });
   }
 }

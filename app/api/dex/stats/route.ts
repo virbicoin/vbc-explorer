@@ -1,17 +1,22 @@
 import { NextResponse } from 'next/server';
 import { loadConfig, getNetworkName, getChainId } from '@/lib/config';
-import { getLPAddresses, getCachedPoolInfo, getCachedPoolStats } from '@/lib/dex/cache-service';
+import { ADDRESSES } from '@/lib/dex/priceUtils';
 import {
-  getNativePriceFromDex,
-  getSecondaryPriceFromDex,
-  calculatePoolTvlUsd,
-  ADDRESSES,
-} from '@/lib/dex/priceUtils';
-import { connectDB, DexSwap } from '@/models/index';
+  displaySymbol,
+  marketSnapshot,
+  POOL_FEE_PERCENT,
+  poolWindows,
+  tokenUsd,
+} from '@/lib/dex/market';
+import { baseSide } from '@/lib/dex/geckoterminal';
+import { logger } from '@/lib/logger';
 
 /**
- * DEX Stats API
- * Returns comprehensive DEX statistics
+ * DEX Stats API: prices, TVL, 24-hour volume, fees, trades and traders of the listed pools
+ * (lib/dex/market.ts). Buys and sells are of each pool's base token (the native coin when the pool
+ * has it), traders the distinct senders of the trading transactions. Until 2026-12 the trades came
+ * from the price job's partial copy (2 of 6 pools), the traders counted the router, and the
+ * secondary token's price was the native coin's.
  *
  * GET /api/dex/stats
  */
@@ -22,113 +27,53 @@ export const revalidate = 0;
 export async function GET() {
   try {
     const config = loadConfig();
-    const chainName = getNetworkName();
-    const chainId = getChainId();
+    const snapshot = await marketSnapshot();
+    const secondaryPriceUsd = ADDRESSES.SECONDARY ? await tokenUsd(ADDRESSES.SECONDARY) : null;
+    const windows = await Promise.all(snapshot.pools.map((pool) => poolWindows(pool)));
 
-    // Get prices from DEX
-    const [nativePriceUsd, secondaryPriceUsd] = await Promise.all([
-      getNativePriceFromDex(),
-      getSecondaryPriceFromDex(),
-    ]);
-
-    // Calculate total TVL and volume from all pools
-    const lpAddresses = await getLPAddresses();
-    let totalTvlUsd = 0;
-    let totalVolume24h = 0;
-    let totalTxCount24h = 0;
-    let totalBuys24h = 0;
-    let totalSells24h = 0;
-    const poolsData: Array<{
-      address: string;
-      name: string;
-      tvlUsd: number;
-      volume24h: number;
-      txCount24h: number;
-    }> = [];
-
-    for (const lpAddress of lpAddresses) {
-      try {
-        const poolInfo = await getCachedPoolInfo(lpAddress);
-        if (!poolInfo) continue;
-
-        const { token0, token1, reserve0, reserve1 } = poolInfo;
-        const tvl = await calculatePoolTvlUsd(
-          reserve0,
-          reserve1,
-          token0.address,
-          token1.address,
-          token0.decimals,
-          token1.decimals
-        );
-        totalTvlUsd += tvl;
-
-        // Get pool stats
-        const poolStats = await getCachedPoolStats(lpAddress);
-        const volume24h = poolStats?.volume?.h24 || 0;
-        const txCount24h = poolStats?.txCount?.h24 || 0;
-        const buys24h = poolStats?.buys?.h24 || 0;
-        const sells24h = poolStats?.sells?.h24 || 0;
-
-        totalVolume24h += volume24h;
-        totalTxCount24h += txCount24h;
-        totalBuys24h += buys24h;
-        totalSells24h += sells24h;
-
-        // Format pool name - use config symbols
-        const nativeSymbol = config.currency?.symbol || 'ETH';
-        const wrappedSymbol = config.dex?.wrappedNative?.symbol || `W${nativeSymbol}`;
-        const symbol0 = token0.symbol === wrappedSymbol ? nativeSymbol : token0.symbol;
-        const symbol1 = token1.symbol === wrappedSymbol ? nativeSymbol : token1.symbol;
-
-        poolsData.push({
-          address: lpAddress,
-          name: `${symbol0}/${symbol1}`,
-          tvlUsd: tvl,
-          volume24h: volume24h,
-          txCount24h: txCount24h,
-        });
-      } catch {
-        continue;
-      }
-    }
-
-    // Calculate fees (0.3% of volume)
-    const totalFees24h = totalVolume24h * 0.003;
-
-    // Get unique traders count (last 24h)
-    let uniqueTraders24h = 0;
-    try {
-      await connectDB();
-      const h24Ago = Math.floor(Date.now() / 1000) - 24 * 60 * 60;
-      const traders = await DexSwap.distinct('sender', {
-        timestamp: { $gte: h24Ago },
-      });
-      uniqueTraders24h = traders.length;
-    } catch {
-      // Ignore
-    }
+    const poolsData = snapshot.pools.map((pool, index) => ({
+      address: pool.address,
+      name: `${displaySymbol(pool.token0)}/${displaySymbol(pool.token1)}`,
+      tvlUsd: pool.tvlUsd,
+      volume24h: windows[index].h24.volumeUsd,
+      txCount24h: windows[index].h24.trades,
+    }));
+    const sum = (values: Array<number | null>) =>
+      values.reduce<number>((total, value) => total + (value ?? 0), 0);
+    const volume24h = sum(poolsData.map((pool) => pool.volume24h));
+    let buys = 0;
+    let sells = 0;
+    snapshot.pools.forEach((pool, index) => {
+      const day = windows[index].h24;
+      const baseIs0 = baseSide(pool) === 0;
+      buys += baseIs0 ? day.buys0 : day.sells0;
+      sells += baseIs0 ? day.sells0 : day.buys0;
+    });
+    const traders = new Set(
+      windows.flatMap((figures) => figures.h24.traders).filter(Boolean) as string[]
+    );
 
     const response = {
-      chain: chainName,
-      chainId: chainId,
+      chain: getNetworkName(),
+      chainId: getChainId(),
       timestamp: Math.floor(Date.now() / 1000),
       prices: {
-        native: nativePriceUsd,
-        wrappedNative: nativePriceUsd,
+        native: snapshot.nativeUsd,
+        wrappedNative: snapshot.nativeUsd,
         secondary: secondaryPriceUsd,
-        stablecoin: 1.0,
+        stablecoin: ADDRESSES.STABLECOIN ? 1.0 : null,
         // Legacy aliases for backward compatibility
-        vbc: nativePriceUsd,
-        wvbc: nativePriceUsd,
+        vbc: snapshot.nativeUsd,
+        wvbc: snapshot.nativeUsd,
         vbcg: secondaryPriceUsd,
-        usdt: 1.0,
+        usdt: ADDRESSES.STABLECOIN ? 1.0 : null,
       },
       tvl: {
-        total: totalTvlUsd,
+        total: sum(poolsData.map((pool) => pool.tvlUsd)),
         byPool: poolsData.map((p) => ({ address: p.address, name: p.name, tvlUsd: p.tvlUsd })),
       },
       volume: {
-        h24: totalVolume24h,
+        h24: volume24h,
         byPool: poolsData.map((p) => ({
           address: p.address,
           name: p.name,
@@ -136,19 +81,19 @@ export async function GET() {
         })),
       },
       fees: {
-        h24: totalFees24h,
-        feeRate: 0.003, // 0.3%
+        h24: (volume24h * POOL_FEE_PERCENT) / 100,
+        feeRate: POOL_FEE_PERCENT / 100,
       },
       transactions: {
-        h24: totalTxCount24h,
-        buys24h: totalBuys24h,
-        sells24h: totalSells24h,
+        h24: sum(poolsData.map((pool) => pool.txCount24h)),
+        buys24h: buys,
+        sells24h: sells,
       },
       users: {
-        uniqueTraders24h: uniqueTraders24h,
+        uniqueTraders24h: traders.size,
       },
       pools: {
-        count: lpAddresses.length,
+        count: poolsData.length,
         list: poolsData,
       },
       contracts: {
@@ -170,7 +115,7 @@ export async function GET() {
       },
     });
   } catch (error) {
-    console.error('DEX Stats API error:', error);
+    logger.error('DEX Stats API error:', { error: error });
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

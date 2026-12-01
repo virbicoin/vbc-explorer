@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { connectDB } from '@/models/index';
 import { tryGetDb } from '@/lib/db/get-db';
 import { loadConfig, tokenLogoUrl } from '@/lib/config';
-import { fetchDexConfig, setMinimalConfig, getNativeToken } from '@/lib/dex/contract-service';
+import { fetchDexConfig, getNativeToken } from '@/lib/dex/contract-service';
+import { setServerDexConfig } from '@/lib/dex/cache-service';
 import { callContract } from '@/lib/web3/provider';
 
 // Load blacklist from config
@@ -145,24 +146,13 @@ interface DexToken {
 }
 
 // Get all tokens that have pairs in the DEX (dynamically fetches factory from router)
-async function getTokensWithPairs(
-  appConfig: ReturnType<typeof loadConfig>
-): Promise<{ tokens: Set<string>; wrappedNativeAddress: string }> {
+async function getTokensWithPairs(): Promise<{
+  tokens: Set<string>;
+  wrappedNativeAddress: string;
+}> {
   const tokensWithPairs = new Set<string>();
-  // the public RPC URL: it also goes to the browser through the DEX settings
-  const RPC_URL =
-    appConfig.network?.rpcUrl || appConfig.web3Provider?.url || 'http://localhost:8545';
 
-  // Set minimal config for dex service
-  setMinimalConfig({
-    chainId: appConfig.network?.chainId || 1,
-    rpcUrl: RPC_URL,
-    explorer: appConfig.network?.explorer || 'https://etherscan.io',
-    routerV2: (appConfig.dex?.router ||
-      '0x0000000000000000000000000000000000000000') as `0x${string}`,
-    masterChefV2: (appConfig.dex?.masterChef ||
-      '0x0000000000000000000000000000000000000000') as `0x${string}`,
-  });
+  setServerDexConfig();
 
   // Fetch dynamic config from blockchain
   const dexConfig = await fetchDexConfig();
@@ -211,9 +201,6 @@ export async function GET() {
   try {
     // Load configuration
     const appConfig = loadConfig();
-    // the public RPC URL: it also goes to the browser through the DEX settings
-    const RPC_URL =
-      appConfig.network?.rpcUrl || appConfig.web3Provider?.url || 'http://localhost:8545';
 
     // The chain's coin with the icon config.json gives it
     const nativeToken = getNativeToken({
@@ -222,7 +209,7 @@ export async function GET() {
     });
 
     // Get tokens that have pairs (also returns wrapped native address)
-    const { tokens: tokensWithPairs, wrappedNativeAddress } = await getTokensWithPairs(appConfig);
+    const { tokens: tokensWithPairs, wrappedNativeAddress } = await getTokensWithPairs();
 
     if (tokensWithPairs.size === 0) {
       // If no pairs found, return only native token as fallback

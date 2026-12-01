@@ -46,9 +46,14 @@ vi.mock('@/lib/config', async (original) => ({
   }),
   tokenLogoUrl: () => null,
 }));
-vi.mock('@/lib/dex/cache-service', () => ({ getTokenLogos: async () => new Map() }));
+vi.mock('@/lib/dex/cache-service', async (original) => ({
+  ...(await original<typeof import('@/lib/dex/cache-service')>()),
+  getTokenLogos: async () => new Map(),
+}));
 
 import { GET } from '@/app/api/dex/config/route';
+import { setServerDexConfig } from '@/lib/dex/cache-service';
+import { fetchDexConfig, getMinimalConfig, setMinimalConfig } from '@/lib/dex/contract-service';
 
 let server: http.Server;
 
@@ -137,6 +142,24 @@ describe('/api/dex/config', () => {
 
   it('gives the zero address only when nothing is known', async () => {
     expect((await contracts()).wrapped).toBe(ZERO);
+  });
+});
+
+describe('the DEX settings every server route sets (setServerDexConfig)', () => {
+  it('hands the reads the currency and the wrapped coin the server knows', () => {
+    settings.wrapped = WRAPPED;
+    setServerDexConfig();
+    expect(getMinimalConfig().currency?.symbol).toBe('VBC');
+    expect(getMinimalConfig().wrappedNative?.address).toBe(WRAPPED);
+  });
+
+  it('reads the right wrapped coin whichever DEX route is the first after a start', async () => {
+    answers(ROUTER, 'WVBC()', 'address', WRAPPED);
+    // what /api/dex/pairs and /api/dex/tokens set until 2026-12: no currency
+    setMinimalConfig({ ...getMinimalConfig(), currency: undefined, wrappedNative: undefined });
+    expect((await fetchDexConfig(true)).wrappedNative).toBe(ZERO);
+    setServerDexConfig();
+    expect((await fetchDexConfig(true)).wrappedNative.toLowerCase()).toBe(WRAPPED);
   });
 });
 

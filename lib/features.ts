@@ -15,7 +15,7 @@ export type Features = Record<Feature, boolean>;
 
 /** The config.json sections that switch the parts. */
 export interface FeatureConfig {
-  /** DEX pages, `/api/dex/*` (GeckoTerminal / CMC / DefiLlama), DEX price and swap sync. */
+  /** DEX pages, `/api/dex/*` (GeckoTerminal / CMC / DefiLlama) and the DEX price. */
   dex?: { enabled?: unknown };
   /** Token Launchpad pages, `/api/launchpad/*` and the factory sync. */
   launchpad?: { enabled?: unknown };

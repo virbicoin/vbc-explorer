@@ -108,6 +108,17 @@ The explorer includes a built-in decentralized exchange (DEX) with the following
 #### DefiLlama Compatible
 - `/api/dex/defillama`, `/api/dex/defillama/tvl`, `/api/dex/defillama/pools`
 
+#### Where the figures come from
+Every DEX API (the DEX pages and the three formats above) takes its figures from one calculation,
+`lib/dex/market.ts`. The pools' reserves now are read from the node; their history comes from the
+event log index (the `logs` job): the pair's `Sync` event after every change of the reserves and
+its `Swap` event for every trade, complete from the pair's creation. USD values are the DEX's own:
+the stablecoin is $1, the wrapped coin is worth what it trades for against the stablecoin, another
+token is worth its rate in its deepest pool against the stablecoin or the coin, and a past value
+uses the reserves at that time (a trade is valued at the prices of its block). A figure that
+cannot be read from these sources (a pool with neither the stablecoin, the coin nor a priced token
+in it, a creation time the indexes do not have) is `null`, never an estimate.
+
 #### Price Data
 - `/api/dex/external-price` - Native coin price (with its source) and DEX TVL
 
@@ -600,7 +611,7 @@ sequenceDiagram
 |    |-- internal-txs.ts      # Internal transactions from call traces (--once, --from, --status)
 |    |-- logs.ts              # Event logs from receipts (--once, --from, --status)
 |    |-- richlist.ts          # Rich list (incremental balances; --from 0 starts over)
-|    |-- price.ts             # Price & DEX swap sync
+|    |-- price.ts             # Coin price into Market
 |    |-- optimize-indexes.ts  # Create/check schema indexes (--dry-run, --check)
 |    |-- repair-chain.ts      # Verify the stored chain / replace orphaned blocks (--check, --sample, --fix)
 |    |-- backfill-uncle-rewards.ts  # Record the uncle issuance of stored blocks (Block.uncleReward)
@@ -633,7 +644,7 @@ sequenceDiagram
 
 ## Database Models
 
-All models are defined once in `models/index.ts`, and its interfaces are the only description of the stored documents (`Plain<IToken>` for a document read with `.lean()`). Collection names are explicit and match the production database: `Block`, `Transaction`, `Account`, `Contract`, `Market`, `DexSwap`, `VerificationJob`, `tokens`, `tokentransfers`, `tokenholders`, `scan_progress`.
+All models are defined once in `models/index.ts`, and its interfaces are the only description of the stored documents (`Plain<IToken>` for a document read with `.lean()`). Collection names are explicit and match the production database: `Block`, `Transaction`, `Account`, `Contract`, `Market`, `VerificationJob`, `tokens`, `tokentransfers`, `tokenholders`, `scan_progress`, `InternalTransaction`, `Log`. (A `DexSwap` collection written by older versions is no longer read; the DEX APIs read the pairs' events from `Log`.)
 
 ### Block
 Stores block information (real-time sync via tools/sync.ts):
@@ -741,7 +752,6 @@ Every index is backed by a real query:
 | Account | `{ address: 1 }` unique, `{ balance: -1 }` | address pages, richlist |
 | Contract | `{ address: 1 }` unique | contract pages, verification |
 | Market | `{ timestamp: -1 }` | latest price |
-| DexSwap | `{ hash: 1, pair: 1 }` unique, `{ pair: 1, timestamp: -1 }`, `{ pair: 1, blockNumber: -1 }`, `{ timestamp: -1 }` | swap sync, OHLCV / trades / 24h DEX stats |
 | VerificationJob | `{ guid: 1 }` unique | verification status polling |
 | tokens | `{ address: 1 }` unique | token pages, token sync upsert |
 | tokentransfers | `{ tokenAddress: 1, timestamp: -1 }`, `{ from: 1, timestamp: -1 }`, `{ to: 1, timestamp: -1 }`, `{ transactionHash: 1 }`, `{ tokenAddress: 1, tokenId: 1, blockNumber: 1, to: 1 }` | token transfer history, address token transfers, transaction details, NFT sync upsert key |
@@ -993,7 +1003,7 @@ pm2 logs explorer
 | `internal-transactions` | with a trace source (`traces.url` or `TRACE_RPC_URL`) | internal transactions from call traces |
 | `logs` | always | event logs of the stored transactions, from the node's receipts |
 | `richlist` | unless `richlist.enabled` is false | account balances, read again every five minutes for the addresses touched since the last pass |
-| `price` | with a price source (`currency.priceApi`, or the DEX) | coin price and DEX swaps |
+| `price` | with a price source (`currency.priceApi`, or the DEX) | coin price |
 
 ```bash
 npm run worker -- --plan        # which jobs run with this config.json, and why

@@ -1,11 +1,10 @@
 import { NextResponse } from 'next/server';
-import { loadConfig, getNetworkName } from '@/lib/config';
-import { getLPAddresses, getCachedPoolInfo } from '@/lib/dex/cache-service';
-import { calculatePoolTvlUsd } from '@/lib/dex/priceUtils';
+import { tvlNow } from '@/lib/dex/market';
+import { logger } from '@/lib/logger';
 
 /**
- * DefiLlama TVL API
- * Returns current TVL in DefiLlama-compatible format
+ * DefiLlama TVL API: the listed pools' USD value now, as a plain number (`GET /tvl/{protocol}`),
+ * from the DEX's own prices (lib/dex/market.ts).
  *
  * GET /api/dex/defillama/tvl
  */
@@ -15,36 +14,7 @@ export const revalidate = 0;
 
 export async function GET() {
   try {
-    const config = loadConfig();
-    const chainName = getNetworkName();
-
-    // Calculate total TVL from all pools using DEX prices
-    const lpAddresses = await getLPAddresses();
-    let totalTvlUsd = 0;
-
-    for (const lpAddress of lpAddresses) {
-      try {
-        const poolInfo = await getCachedPoolInfo(lpAddress);
-        if (!poolInfo) continue;
-
-        const { token0, token1, reserve0, reserve1 } = poolInfo;
-        const tvl = await calculatePoolTvlUsd(
-          reserve0,
-          reserve1,
-          token0.address,
-          token1.address,
-          token0.decimals,
-          token1.decimals
-        );
-        totalTvlUsd += tvl;
-      } catch {
-        continue;
-      }
-    }
-
-    // DefiLlama TVL response format (simple number)
-    // This matches: GET /tvl/{protocol}
-    return new NextResponse(totalTvlUsd.toString(), {
+    return new NextResponse((await tvlNow()).toString(), {
       headers: {
         'Content-Type': 'application/json',
         'Access-Control-Allow-Origin': '*',
@@ -54,7 +24,7 @@ export async function GET() {
       },
     });
   } catch (error) {
-    console.error('DefiLlama TVL API error:', error);
+    logger.error('DefiLlama TVL API error:', { error: error });
     return NextResponse.json({ error: 'Failed to fetch TVL data' }, { status: 500 });
   }
 }

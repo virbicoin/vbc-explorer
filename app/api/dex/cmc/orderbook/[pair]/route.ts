@@ -120,20 +120,20 @@ export async function GET(request: Request, { params }: { params: Promise<{ pair
 
     const currentPrice = quoteReserve / baseReserve;
 
+    // Until 2026-12 the two sides were swapped (selling base listed as asks), so every bid was
+    // above every ask.
     for (const depth of depths) {
-      // Asks (selling base for quote)
-      // When selling base, you get quote. Price = quote received / base sold
+      // Bids: what selling base into the pool brings. Price = quote received / base sold
       const sellAmount = baseReserve * depth;
       const sellResult = calculatePriceImpact(sellAmount, baseReserve, quoteReserve);
-      const askPrice = sellResult.amountOut / sellAmount; // quote per base
-      asks.push([askPrice.toFixed(18), sellAmount.toFixed(8)]);
+      const bidPrice = sellResult.amountOut / sellAmount; // quote per base
+      bids.push([bidPrice.toFixed(18), sellAmount.toFixed(8)]);
 
-      // Bids (buying base with quote)
-      // When buying base with quote. Price = quote spent / base received
+      // Asks: what buying base from the pool costs. Price = quote spent / base received
       const buyQuoteAmount = quoteReserve * depth;
       const buyResult = calculatePriceImpact(buyQuoteAmount, quoteReserve, baseReserve);
-      const bidPrice = buyQuoteAmount / buyResult.amountOut; // quote per base
-      bids.push([bidPrice.toFixed(18), buyResult.amountOut.toFixed(8)]);
+      const askPrice = buyQuoteAmount / buyResult.amountOut; // quote per base
+      asks.push([askPrice.toFixed(18), buyResult.amountOut.toFixed(8)]);
     }
 
     // Sort bids descending, asks ascending

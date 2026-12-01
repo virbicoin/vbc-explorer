@@ -18,14 +18,12 @@ import {
   type TokenConfig,
 } from '@/lib/config';
 import { MASTER_CHEF_ABI } from '@/abi/MasterChefABI';
+import { setMinimalConfig } from './contract-service';
 import { callContract } from '@/lib/web3/provider';
 import { apiCache, CACHE_TTL } from '@/lib/cache';
-import { connectDB, DexSwap, Token } from '@/models/index';
+import { Token } from '@/models/index';
 import dbConnect from '@/lib/db';
 import { logger } from '@/lib/logger';
-import { getNativePrice } from '@/lib/price-service';
-import type { PriceData } from '@/lib/price-service';
-import { getTokenPriceUsd } from '@/lib/dex/priceUtils';
 
 const PAIR_ABI = [
   'function getReserves() view returns (uint256 reserve0, uint256 reserve1)',
@@ -55,42 +53,6 @@ export interface PoolInfo {
   reserve1: string;
   totalSupply: string;
 }
-
-export interface PoolStats {
-  volume: { m5: number; m15: number; m30: number; h1: number; h6: number; h24: number };
-  txCount: { m5: number; m15: number; m30: number; h1: number; h6: number; h24: number };
-  buys: { m5: number; m15: number; m30: number; h1: number; h6: number; h24: number };
-  sells: { m5: number; m15: number; m30: number; h1: number; h6: number; h24: number };
-  buyers: { m5: number; m15: number; m30: number; h1: number; h6: number; h24: number };
-  sellers: { m5: number; m15: number; m30: number; h1: number; h6: number; h24: number };
-}
-
-// Time intervals in seconds
-const TIME_INTERVALS = {
-  m5: 5 * 60,
-  m15: 15 * 60,
-  m30: 30 * 60,
-  h1: 60 * 60,
-  h6: 6 * 60 * 60,
-  h24: 24 * 60 * 60,
-};
-
-/**
- * Get native currency price with caching
- */
-export async function getCachedNativePrice(): Promise<number> {
-  const cacheKey = 'dex:native_price';
-  const cached = apiCache.get<number>(cacheKey);
-  if (cached !== undefined) return cached;
-
-  const priceData = await getNativePrice();
-  const price = priceData?.priceUSD || 0;
-  apiCache.set(cacheKey, price, CACHE_TTL.SHORT); // 10s cache
-  return price;
-}
-
-// Legacy alias for backwards compatibility
-export const getCachedVBCPrice = getCachedNativePrice;
 
 /**
  * Get token info with caching
@@ -160,144 +122,6 @@ export async function getCachedPoolInfo(poolAddress: string): Promise<PoolInfo |
     console.error(`Error fetching pool info for ${poolAddress}:`, error);
     return null;
   }
-}
-
-/**
- * Get pool statistics with caching
- */
-export async function getCachedPoolStats(poolAddress: string): Promise<PoolStats> {
-  const cacheKey = `dex:poolstats:${poolAddress.toLowerCase()}`;
-  const cached = apiCache.get<PoolStats>(cacheKey);
-  if (cached) return cached;
-
-  const stats: PoolStats = {
-    volume: { m5: 0, m15: 0, m30: 0, h1: 0, h6: 0, h24: 0 },
-    txCount: { m5: 0, m15: 0, m30: 0, h1: 0, h6: 0, h24: 0 },
-    buys: { m5: 0, m15: 0, m30: 0, h1: 0, h6: 0, h24: 0 },
-    sells: { m5: 0, m15: 0, m30: 0, h1: 0, h6: 0, h24: 0 },
-    buyers: { m5: 0, m15: 0, m30: 0, h1: 0, h6: 0, h24: 0 },
-    sellers: { m5: 0, m15: 0, m30: 0, h1: 0, h6: 0, h24: 0 },
-  };
-
-  try {
-    await connectDB();
-    const now = Math.floor(Date.now() / 1000);
-    const h24Ago = now - TIME_INTERVALS.h24;
-
-    // Get pool info for USD calculation fallback
-    const poolInfo = await getCachedPoolInfo(poolAddress);
-    const config = loadConfig();
-    const usdtAddress = config.dex?.tokens?.usdt?.address?.toLowerCase() || '';
-    const wrappedNativeAddress = config.dex?.wrappedNative?.address?.toLowerCase() || '';
-
-    // Get current native price for fallback calculation
-    let nativePrice = 0;
-    try {
-      nativePrice = await getCachedNativePrice();
-    } catch {
-      // Ignore price fetch error
-    }
-
-    const swaps = await DexSwap.find({
-      pair: poolAddress.toLowerCase(),
-      timestamp: { $gte: h24Ago },
-    })
-      .select('timestamp amountUSD amount0In amount0Out amount1In amount1Out token0 token1 sender')
-      .lean();
-
-    const buyersSet: Record<string, Set<string>> = {
-      m5: new Set(),
-      m15: new Set(),
-      m30: new Set(),
-      h1: new Set(),
-      h6: new Set(),
-      h24: new Set(),
-    };
-    const sellersSet: Record<string, Set<string>> = {
-      m5: new Set(),
-      m15: new Set(),
-      m30: new Set(),
-      h1: new Set(),
-      h6: new Set(),
-      h24: new Set(),
-    };
-
-    for (const swap of swaps) {
-      const age = now - swap.timestamp;
-      const isBuy = BigInt(swap.amount0In || '0') > 0n;
-      const trader = (swap.sender || '').toLowerCase();
-
-      // Calculate amountUSD if not present or 0
-      let amountUSD = swap.amountUSD || 0;
-
-      if (amountUSD === 0 && poolInfo && nativePrice > 0) {
-        const token0 = (swap.token0 || poolInfo.token0.address).toLowerCase();
-        const token1 = (swap.token1 || poolInfo.token1.address).toLowerCase();
-
-        const decimals0 = poolInfo.token0.decimals;
-        const decimals1 = poolInfo.token1.decimals;
-
-        const a0In = Number(BigInt(swap.amount0In || '0')) / Math.pow(10, decimals0);
-        const a1In = Number(BigInt(swap.amount1In || '0')) / Math.pow(10, decimals1);
-        const a0Out = Number(BigInt(swap.amount0Out || '0')) / Math.pow(10, decimals0);
-        const a1Out = Number(BigInt(swap.amount1Out || '0')) / Math.pow(10, decimals1);
-
-        // Calculate USD value based on token types
-        if (token0 === usdtAddress) {
-          amountUSD = Math.max(a0In, a0Out);
-        } else if (token1 === usdtAddress) {
-          amountUSD = Math.max(a1In, a1Out);
-        } else if (token0 === wrappedNativeAddress) {
-          amountUSD = Math.max(a0In, a0Out) * nativePrice;
-        } else if (token1 === wrappedNativeAddress) {
-          amountUSD = Math.max(a1In, a1Out) * nativePrice;
-        } else {
-          // For non-stablecoin/non-native pools, get actual token prices
-          try {
-            const [price0, price1] = await Promise.all([
-              getTokenPriceUsd(token0),
-              getTokenPriceUsd(token1),
-            ]);
-
-            const usd0 = Math.max(a0In, a0Out) * price0;
-            const usd1 = Math.max(a1In, a1Out) * price1;
-
-            // Use the maximum of the two sides as volume
-            amountUSD = Math.max(usd0, usd1);
-          } catch {
-            // Fallback: estimate using native price ratio
-            amountUSD = Math.max(a0In, a0Out, a1In, a1Out) * nativePrice * 0.5;
-          }
-        }
-      }
-
-      for (const [interval, seconds] of Object.entries(TIME_INTERVALS)) {
-        const key = interval as keyof typeof TIME_INTERVALS;
-        if (age <= seconds) {
-          stats.volume[key] += amountUSD;
-          stats.txCount[key]++;
-          if (isBuy) {
-            stats.buys[key]++;
-            if (trader) buyersSet[key].add(trader);
-          } else {
-            stats.sells[key]++;
-            if (trader) sellersSet[key].add(trader);
-          }
-        }
-      }
-    }
-
-    // Convert sets to counts
-    for (const key of Object.keys(TIME_INTERVALS) as Array<keyof typeof TIME_INTERVALS>) {
-      stats.buyers[key] = buyersSet[key].size;
-      stats.sellers[key] = sellersSet[key].size;
-    }
-  } catch (error) {
-    console.error('Error fetching pool stats:', error);
-  }
-
-  apiCache.set(cacheKey, stats, CACHE_TTL.SHORT); // 10s cache
-  return stats;
 }
 
 const ROUTER_FACTORY_ABI = ['function factory() view returns (address)'];
@@ -420,56 +244,50 @@ export async function getLPAddresses(): Promise<string[]> {
 }
 
 /**
+ * Hands the DEX settings in force (config.json and what the server read from the chain) to the
+ * reads of lib/dex/contract-service.ts. Its state is shared by every route, so each route sets the
+ * same thing: with the currency (a fork's router names the wrapped coin's getter after it,
+ * WVBC()) and the wrapped coin the server knows. Until 2026-12 /api/dex/pairs and
+ * /api/dex/tokens set it without either; when one of them was the first DEX request after a
+ * start, the wrapped coin was cached as the zero address for 5 minutes, and the pairs API turned
+ * every pair of the coin round and named the coin by its wrapped token.
+ */
+export function setServerDexConfig(): void {
+  const appConfig = loadConfig();
+  const zero = '0x0000000000000000000000000000000000000000' as const;
+  const wrapped = appConfig.dex?.wrappedNative;
+  setMinimalConfig({
+    chainId: appConfig.network?.chainId || 1,
+    rpcUrl: appConfig.network?.rpcUrl || appConfig.web3Provider?.url || 'http://localhost:8545',
+    explorer: appConfig.network?.explorer || appConfig.explorer?.url || 'https://etherscan.io',
+    routerV2: (appConfig.dex?.router || zero) as `0x${string}`,
+    masterChefV2: (appConfig.dex?.masterChef || zero) as `0x${string}`,
+    currency: appConfig.currency
+      ? {
+          name: appConfig.currency.name,
+          symbol: appConfig.currency.symbol,
+          decimals: appConfig.currency.decimals,
+        }
+      : undefined,
+    wrappedNative:
+      wrapped?.address && isAddress(wrapped.address)
+        ? {
+            address: wrapped.address as `0x${string}`,
+            name: wrapped.name || `Wrapped ${appConfig.currency?.name || 'Ether'}`,
+            symbol: wrapped.symbol || `W${appConfig.currency?.symbol || 'ETH'}`,
+            decimals: wrapped.decimals ?? 18,
+          }
+        : undefined,
+  });
+}
+
+/**
  * Get wrapped native address
  */
 export function getWrappedNativeAddress(): string {
   const config = loadConfig();
   return config.dex?.wrappedNative?.address?.toLowerCase() || '';
 }
-
-/**
- * Get USDT address
- */
-export function getUSDTAddress(): string {
-  const config = loadConfig();
-  return config.dex?.tokens?.usdt?.address?.toLowerCase() || '';
-}
-
-/**
- * Batch get pool info for multiple pools
- */
-export async function batchGetPoolInfo(addresses: string[]): Promise<Map<string, PoolInfo>> {
-  const result = new Map<string, PoolInfo>();
-
-  // Get from cache first
-  const uncached: string[] = [];
-  for (const addr of addresses) {
-    const cached = apiCache.get<PoolInfo>(`dex:pool:${addr.toLowerCase()}`);
-    if (cached) {
-      result.set(addr.toLowerCase(), cached);
-    } else {
-      uncached.push(addr);
-    }
-  }
-
-  // Fetch uncached in parallel (limit concurrency to avoid overload)
-  const BATCH_SIZE = 3;
-  for (let i = 0; i < uncached.length; i += BATCH_SIZE) {
-    const batch = uncached.slice(i, i + BATCH_SIZE);
-    const infos = await Promise.all(batch.map((addr) => getCachedPoolInfo(addr)));
-    for (let j = 0; j < batch.length; j++) {
-      if (infos[j]) {
-        result.set(batch[j].toLowerCase(), infos[j]!);
-      }
-    }
-  }
-
-  return result;
-}
-
-// ============================================
-// DEX settings from the chain
-// ============================================
 
 const FACTORY_READS = [
   'function allPairsLength() view returns (uint256)',

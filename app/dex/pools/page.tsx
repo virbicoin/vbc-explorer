@@ -16,18 +16,26 @@ interface Pool {
   quoteToken: { symbol: string; address: string; logoURI?: string };
   reserve0: string;
   reserve1: string;
-  price: number;
-  liquidityUsd: number;
-  volume24h: number;
+  /** quote per base; null for an empty pool */
+  price: number | null;
+  /** null: the pool has no USD value (no stablecoin, native coin or priced token in it) */
+  liquidityUsd: number | null;
+  volume24h: number | null;
 }
 
 // Calculate APR based on 24h volume and TVL
 // APR = (volume24h * fee_rate * 365) / TVL * 100
 const FEE_RATE = 0.003; // 0.3% fee
-function calculateAPR(volume24h: number, tvl: number): number | null {
-  if (tvl <= 0 || volume24h <= 0) return null;
+function calculateAPR(volume24h: number | null, tvl: number | null): number | null {
+  if (volume24h === null || tvl === null || tvl <= 0 || volume24h <= 0) return null;
   return ((volume24h * FEE_RATE * 365) / tvl) * 100;
 }
+
+/** A USD amount, or "--" when the pool has no USD value. */
+const usd = (value: number | null) =>
+  value === null
+    ? '--'
+    : `$${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export default function PoolsPage() {
   const [pools, setPools] = useState<Pool[]>([]);
@@ -89,14 +97,16 @@ export default function PoolsPage() {
           setNativeSymbol(externalPrice.data.nativeSymbol || '');
         }
 
+        const amount = (value: string | null | undefined) =>
+          value === null || value === undefined ? null : Number(value);
         const formattedPools = data.data.map(
           (pool: {
             attributes: {
               name: string;
               address: string;
-              reserve_in_usd: string;
-              base_token_price_native_currency: string;
-              volume_usd?: { h24?: string };
+              reserve_in_usd: string | null;
+              base_token_price_quote_token: string | null;
+              volume_usd?: { h24?: string | null };
             };
             relationships: {
               base_token: { data: { id: string } };
@@ -122,16 +132,20 @@ export default function PoolsPage() {
               },
               reserve0: '0',
               reserve1: '0',
-              price: parseFloat(pool.attributes.base_token_price_native_currency),
-              liquidityUsd: parseFloat(pool.attributes.reserve_in_usd),
-              volume24h: parseFloat(pool.attributes.volume_usd?.h24 || '0'),
+              price: amount(pool.attributes.base_token_price_quote_token),
+              liquidityUsd: amount(pool.attributes.reserve_in_usd),
+              volume24h: amount(pool.attributes.volume_usd?.h24),
             };
           }
         );
 
         setPools(formattedPools);
-        setTotalTVL(formattedPools.reduce((acc: number, p: Pool) => acc + p.liquidityUsd, 0));
-        setTotalVolume24h(formattedPools.reduce((acc: number, p: Pool) => acc + p.volume24h, 0));
+        setTotalTVL(
+          formattedPools.reduce((acc: number, p: Pool) => acc + (p.liquidityUsd ?? 0), 0)
+        );
+        setTotalVolume24h(
+          formattedPools.reduce((acc: number, p: Pool) => acc + (p.volume24h ?? 0), 0)
+        );
       } catch (error) {
         console.error('Failed to fetch pools:', error);
       } finally {
@@ -317,27 +331,17 @@ export default function PoolsPage() {
                       </Link>
                     </td>
                     <td className="px-6 py-4 text-right">
-                      <div className="text-white font-medium">
-                        $
-                        {pool.liquidityUsd.toLocaleString(undefined, {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}
-                      </div>
+                      <div className="text-white font-medium">{usd(pool.liquidityUsd)}</div>
                     </td>
                     <td className="px-6 py-4 text-right">
-                      <div className="text-white font-medium">{pool.price.toFixed(6)}</div>
+                      <div className="text-white font-medium">
+                        {pool.price === null ? '--' : pool.price.toFixed(6)}
+                      </div>
                       <div className="text-xs text-gray-500">
                         {pool.quoteToken.symbol} per {pool.baseToken.symbol}
                       </div>
                     </td>
-                    <td className="px-6 py-4 text-right text-white">
-                      $
-                      {pool.volume24h.toLocaleString(undefined, {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}
-                    </td>
+                    <td className="px-6 py-4 text-right text-white">{usd(pool.volume24h)}</td>
                     <td className="px-6 py-4 text-right">
                       {(() => {
                         const apr = calculateAPR(pool.volume24h, pool.liquidityUsd);

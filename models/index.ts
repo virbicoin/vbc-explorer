@@ -19,8 +19,10 @@ import { MongoUriConfigError, resolveMongoUri } from '../lib/db/uri';
  *   import them from here instead.
  * - Every collection name is set explicitly via `{ collection }` and matches
  *   the production database (Block, Transaction, Account, Contract,
- *   Market, DexSwap, VerificationJob, tokens, tokentransfers, tokenholders,
- *   scan_progress, InternalTransaction).
+ *   Market, VerificationJob, tokens, tokentransfers, tokenholders,
+ *   scan_progress, InternalTransaction, Log). The `DexSwap` collection of
+ *   earlier versions is no longer read (the DEX APIs read the pairs' events
+ *   from `Log`); it is left in the database.
  * - Indexes are declared on the schemas below and nowhere else. They are
  *   created explicitly by `ensureIndexes()` (called by the data-writing CLI
  *   tools on startup and by `npm run optimize-indexes`), never by `autoIndex`
@@ -268,24 +270,6 @@ export interface IMarket extends Document {
   source?: string;
 }
 
-// DEX Swap Event Interface
-export interface IDexSwap extends Document {
-  hash: string;
-  blockNumber: number;
-  timestamp: number;
-  pair: string; // LP token address
-  sender: string;
-  to: string;
-  amount0In: string;
-  amount1In: string;
-  amount0Out: string;
-  amount1Out: string;
-  token0: string;
-  token1: string;
-  amountUSD: number;
-  priceUSD: number; // Price of base token at time of swap
-}
-
 // Verification Job Interface (for Etherscan-compatible API)
 export interface IVerificationJob extends Document {
   guid: string;
@@ -531,27 +515,6 @@ const MarketSchema = new Schema(
   { collection: 'Market' }
 );
 
-// DEX Swap Event Schema
-const DexSwapSchema = new Schema(
-  {
-    hash: { type: String, lowercase: true },
-    blockNumber: Number,
-    timestamp: Number,
-    pair: { type: String, lowercase: true },
-    sender: { type: String, lowercase: true },
-    to: { type: String, lowercase: true },
-    amount0In: String,
-    amount1In: String,
-    amount0Out: String,
-    amount1Out: String,
-    token0: { type: String, lowercase: true },
-    token1: { type: String, lowercase: true },
-    amountUSD: Number,
-    priceUSD: Number,
-  },
-  { collection: 'DexSwap' }
-);
-
 // Verification Job Schema (for Etherscan-compatible API)
 const VerificationJobSchema = new Schema(
   {
@@ -613,13 +576,6 @@ TokenSchema.index({ holders: -1, address: 1 });
 
 // Market: latest price lookups (`findOne().sort({ timestamp: -1 })`).
 MarketSchema.index({ timestamp: -1 });
-
-// DexSwap: swap sync upsert key (tools/price.ts), per-pool OHLCV / trades / 24h stats,
-// 24h trader and volume aggregations by timestamp.
-DexSwapSchema.index({ hash: 1, pair: 1 }, { unique: true });
-DexSwapSchema.index({ pair: 1, timestamp: -1 });
-DexSwapSchema.index({ pair: 1, blockNumber: -1 });
-DexSwapSchema.index({ timestamp: -1 });
 
 // tokentransfers: per-token history/first transfer (token API, NFT ownership),
 // per-address history (address API, CSV export), transfers of a transaction (tx API and the
@@ -759,8 +715,6 @@ export const TokenTransfer =
   mongoose.models.TokenTransfer ||
   mongoose.model<ITokenTransfer>('TokenTransfer', TokenTransferSchema);
 export const Market = mongoose.models.Market || mongoose.model<IMarket>('Market', MarketSchema);
-export const DexSwap =
-  mongoose.models.DexSwap || mongoose.model<IDexSwap>('DexSwap', DexSwapSchema);
 export const VerificationJob =
   mongoose.models.VerificationJob ||
   mongoose.model<IVerificationJob>('VerificationJob', VerificationJobSchema);
@@ -782,7 +736,6 @@ export const ALL_MODELS: readonly AnyModel[] = [
   Account,
   Contract,
   Market,
-  DexSwap,
   VerificationJob,
   Token,
   TokenHolder,
@@ -872,7 +825,6 @@ const models = {
   Transaction,
   TokenTransfer,
   Market,
-  DexSwap,
   VerificationJob,
   Token,
   TokenHolder,
