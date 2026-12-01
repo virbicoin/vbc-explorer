@@ -659,6 +659,38 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - **本番 TK04 は 2026-11-30 に実施済み**（承認あり）: 3,248,862 ブロックを 31 分で埋め、不一致 0。無作為の 40 ブロックがノードと一致し、`receiptRoot` のないブロックは 0 件。元に戻すための一覧（先に値があった 3,085 個の高さ）は TK04 の `/home/aoi/backup/r36-receiptroot-had.txt`
 - v2 の `receipts_root` が全ブロックで埋まった。直後の夜のバックアップは Block の差分が大きい
 
+## 新機能（2026-12-01）: Etherscan / Blockscout 互換の追加
+
+ユーザーの依頼（「etherscan blockscotとの互換性を高めてください」）。本家 Blockscout（etc.blockscout.com・eth.blockscout.com、backend v12.1.0）の実際の応答と突き合わせて、無かったエンドポイントと、既存の応答に足りなかった項目を足した。
+
+### 既存の応答に足したもの
+- **取引の `method` は関数名**（`lib/api/v2/methods.ts` の `decodeCalls()`）: 呼び先が検証済みなら ABI で読み、`decoded_input`（`method_call`・`method_id`・`parameters`）も出す。検証済みでなければ標準の関数（ERC-20 / 721 / 1155、ラップドコイン、Uniswap V2 のルーター）の名前、それも違えばセレクタ。Blockscout が署名データベースで名前を付けるのと同じ。ABI は呼び先ごとに 10 分覚える
+- `transaction_types` は Blockscout の順で複数: `token_transfer`（その取引のトークン移動が保存されている）、`contract_creation` / `token_creation`、`contract_call`、`coin_transfer`（値を送った、または素の送金）。以前は 1 つだけだった
+- トークン移動の `block_hash` と `method`（その取引の関数）。一覧はページ単位でまとめて読む `tokenTransferItems()` を使う（`tokenTransferItem()` を 1 件ずつ呼ばない）
+- トークンの `icon_url` は全 API と同じ `tokenLogoUrl()`（spam として隠したトークンは null）。v12 の `circulating_supply`・`ui_multiplier` などは null。NFT のインスタンスに `value`・`*_media_type`
+- 検索は、検証済みコントラクトの名前の前方一致も返す（`lib/api/v2/search.ts`。`search` と `search/quick` が共有）
+
+### 追加したエンドポイントの決まり
+- `addresses`: リッチリストのジョブの残高（`Account`）を**数値で**並べる（`$toDecimal`。文字列のままだと "9…" が "1…" より上に来る）。同じ残高はアドレス順。richlist を切った構成では 404（残高がない）
+- `addresses/[address]/nft`・`…/collections`: 今持っている NFT を `tokentransfers` から（VRC-721 は最後の移動の受け取り手、VRC-1155 は移動の差し引き）。コレクションごとの一覧は Blockscout と同じく最初の 9 件。メタデータは読まない（tokenURI を読むのは `instances/[id]` だけ）
+- `instances/[id]/holders`: VRC-1155 は全保有者、**VRC-721 は持ち主 1 人**（Blockscout はここを空で返すが、持ち主は分かっているので出す。意図的な違い）
+- `transactions/[hash]/raw-trace`: 内部取引の索引器と同じトレース元（`traces.url` / `TRACE_RPC_URL`）にその場で聞く。Parity 形式のフレームから位置の項目（blockHash など）を除いて返す。トレース元がなければ 501、保存していない取引は 404。レート制限 `trace`（30/分、`api` とは別に数える）と 10 分のキャッシュ
+- `transactions/stats`: 直近 24 時間の保存済みの取引（件数・手数料の合計と平均）と、ノードのプールの件数（`txpool_status`、なければ `parity_pendingTransactions`、どちらもなければ null）。1 分キャッシュ
+- **出金（withdrawals）は `chainHasWithdrawals()` で分ける**（ノードの最新ブロックに withdrawalsRoot か withdrawals があるか。10 分覚える）: ない鎖（VirBiCoin・ETC）は空の一覧と "0"。ある鎖では、ブロックの出金はノードのブロックから読み（gwei → wei）、全体・アドレス別の一覧は 501、件数は null（索引していないので、空と言わない）。Etherscan 形式の `ethsupply2` の beacon の項目も同じ判定
+- `/api/health`: ノードが答え、保存済みの最新ブロックが 5 分以内なら 200、それ以外は 503 と理由。Blockscout の形（`healthy`・`metadata.blocks.latest_block.node / db`）。Blockscout の `cache` の項目はない（持っていない）
+- `smart-contracts/verification/config`: solc のリリース（`listReleaseLongVersions()`、`v0.8.30+commit…` の形）、EVM の版（`EVM_VERSIONS`、`lib/contract/solc-utils.ts`。検証画面と共有）、ライセンス番号（`BLOCKSCOUT_LICENSE_TYPES`）、検証の経路は flattened-code と standard-input。Vyper は空
+- `config/backend-version` は package.json の版、`config/json-rpc-url` は `network.rpcUrl`（本家の v12 では消えたが、それより前の Blockscout の利用者のために置く）
+
+### Etherscan 形式に足したもの
+- **`chainid` が別のチェーンなら断る**（Etherscan の API v2 は毎回 chainid を付ける。黙ってこのチェーンのデータを返さない）。GET と POST（検証）の両方
+- `gastracker/gasestimate`: ノードの `eth_gasPrice` 以上なら平均ブロック時間（最新 1000 ブロック）の秒数。下回る価格は推測しない（`Gas price too low`）
+- `stats/tokensupplyhistory`: そのブロックでの `totalSupply()`（archive が要る）
+- `stats/ethsupply2`: 供給量、EIP-1559 で燃やされた手数料（保存済みブロックの baseFee × gasUsed の合計。最新ブロックに baseFee がなければ一度もなかったとして 0、5 分キャッシュ）、beacon の項目
+
+### 罠（2026-12-01 に踏んだ）
+- **viem の高水準関数（`getGasPrice()`・`getBlockNumber()` など）はテストの `request` の差し替えを通らない**（public client の action は拡張前のクライアントに結び付いている）。ノードへの問い合わせは `request({ method })` で書く。`lib/supply.ts` のブロック高もこれに直した
+- TK01 での確認（2026-12-01）: 変更前後で既存の 19 個の応答を比べ、違いは上の「足したもの」だけ（関数名と引数、トークン移動のブロックハッシュ、ロゴ、取引の種類、`chainid` の拒否、新しい block の分の供給量）。上位保有者はリッチリストと同じ順（残高がちょうど同じ 2 アドレスの並びだけ違う。リッチリストの API は順不同）、OsatoNFT の保有者 12 人で「アドレスの NFT の数 = 保有者一覧の残高」、生のトレースは Gvbc の callTracer を変換したフレームで返った
+
 ## 新機能（2026-12-01）: コントラクトの読み書きをブラウザから（/contract/interact）
 
 ユーザーの依頼（「MetaMask から管理の取引を送る画面を作ってください」）で、それまで読み取り専用・ABI の貼り付け必須だった `/contract/interact` を作り直した。BSC では BscScan の Write Contract を使うので、VirBiCoin 側でも同じ形（どのコントラクトにも使える汎用の画面）にした。マルチシグ専用の画面は作っていない。
@@ -1225,8 +1257,9 @@ ERC-20 の移動は**イベント 1 件につき 1 文書**（キーは `transac
 - アドレス: `addresses/[address]`、`…/transactions`、`…/tokens`（ページあり）、`…/token-balances`（配列、ページなし）、`…/token-transfers`、`…/counters`、`…/tabs-counters`（各 51 で打ち切り）、`…/blocks-validated`、`…/internal-transactions`
 - 内部取引: `internal-transactions`（チェーン全体、新しい順）、`blocks/[numberOrHash]/internal-transactions`
 - トークン: `tokens`、`tokens/[address]`、`…/holders`、`…/transfers`、`…/counters`
-- 検索: `search`、`search/check-redirect`
-- コントラクト: `smart-contracts`（検証済みの一覧）、`smart-contracts/counters`、`smart-contracts/[address]` と検証（`verification/via/flattened-code`、`verification/via/standard-input`）
+- 検索: `search`、`search/quick`（同じ結果を配列で）、`search/check-redirect`
+- コントラクト: `smart-contracts`（検証済みの一覧）、`smart-contracts/counters`、`smart-contracts/[address]` と検証（`verification/via/flattened-code`、`verification/via/standard-input`）、`smart-contracts/verification/config`
+- 2026-12-01 に追加: `addresses`（上位保有者）、`addresses/[address]/nft`・`…/nft/collections`・`…/withdrawals`、`tokens/[address]/instances/[id]/transfers`・`…/transfers-count`・`…/holders`、`transactions/[hash]/raw-trace`、`transactions/stats`、`withdrawals`・`withdrawals/counters`、`blocks/[numberOrHash]/withdrawals`、`config/backend-version`・`config/json-rpc-url`、`/api/health`（次の節）
 
 設計ルール（必ず守る）:
 - **項目名は Blockscout の現行のもの**（`block_number`、`transaction_types`、`transaction_hash`、`address_hash`、`holders_count` など）。Blockscout 7 より前の名前（`block`、`tx_types`、`tx_hash`、`address`、`holders`）は既存の利用者のために併記している。本家の応答（例: `https://eth.blockscout.com/api/v2/…`）と突き合わせて決める
