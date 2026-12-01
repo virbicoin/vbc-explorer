@@ -469,7 +469,7 @@ const apiCategories: ApiCategory[] = [
         path: '/api/stats',
         description: 'Network statistics overview',
         response:
-          '{"latestBlock":1274207,"avgBlockTime":"12.41","difficulty":"...","hashrate":"...","totalTxs":...}',
+          '{"latestBlock":1274207,"avgBlockTime":"13.43","difficulty":"...","hashrate":"...","totalTxs":...}',
         sampleUrl: '/api/stats',
       },
       {
