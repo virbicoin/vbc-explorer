@@ -690,7 +690,7 @@ DEX に続いて、DEX 以外で作った値を出していた箇所を直した
 - **ブロック時間は config.json の `network.blockTime`、なければ `measuredBlockTime()`（`lib/stats.ts`）。** 保存済みの直近 200,000 ブロック（約 1 か月）の（先頭の時刻 − 最古の時刻）÷（ブロック番号の差）。10 分キャッシュ。幅は、このチェーンの履歴で 50 万ブロック先の到達時刻をいちばんよく当てたもの（平均の誤差 1.6 日・最大 6.1 日。100,000 ブロックは 2.0 日・13.3 日、全期間は 2.1 日・6.7 日。2026-12-02 に TK04 の DB で確かめた）。vbc-stats と virbicoin.com のカウントダウンも同じ幅で、3 つが同じ日付を出す（2026-12-02 にそろえた。それまでは設定の 13 秒・100,000 ブロック・200,000 ブロックとばらばらで、日付が最大 3 週間ずれていた）保存済みのブロックが 2 つ未満なら null、DB が答えなければ null（キャッシュしない。`/api/config/client` は DB が落ちていても 200 を返す）。`/api/config/client` の `network.blockTime` がこの値を返し、画面はそれを使う
 - **秒数を決め打ちしない。分からないときは出さない**: ファームの APR は null（「--」）、報酬のカウントダウンは残りブロック数だけ、ブリッジ画面は予告済みのルールをすべて当てはめ（1 時間先がどのブロックか分からないので）、時期を書かない、DefiLlama の報酬 APY は null、v2 stats の `average_block_time` は null（ノードが答えなければ `gas_prices` も null。1 gwei にしない）、Etherscan 形式の `getblockcountdown` はエラー
 - `/stats` の報酬のカウントダウンは上の長期の値を使う。ホームの「Avg Block Time」（直近 100 ブロック）は 11.8〜15.3 秒と揺れ、数十万ブロック先の時刻が数十日ずれる（vbc-stats と virbicoin.com も同じ 200,000 ブロックの平均）
-- 本番 TK04 の config.json は `network.blockTime: 13`（変えていない。運営者の値が優先）
+- 本番 TK04 の config.json からは、2026-12-02 の r48（承認あり）で `network.blockTime: 13` を外した（3 つのサイトのカウントダウンをそろえるため。前の版は `config.json.bak-20261202-r48`）。測った値は 15.42 秒（当時）で、ブリッジの予告・ファームの APR・DefiLlama の APY もこの値になった（APR は 13 秒のときの 0.84 倍）。カウントダウンは 3 つのサイトとも「134 日、2027-04-15」
 - ファーム画面の APR は同じ日の次の修正（「修正（2026-12-02）: ファームの APR はサーバーの 1 か所で・アドレスの転送」）でサーバーの計算に替えた
 - テスト: `tests/api/chain-stats.test.ts`（測定・クライアント設定・DB 障害）、`tests/api/v2-blocks-stats.test.ts`、`tests/lib/farming-config.test.ts`
 
