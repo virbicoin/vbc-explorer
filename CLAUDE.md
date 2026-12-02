@@ -943,7 +943,7 @@ Next.js を 16.4.6 に更新（16.4.4 以下に中程度の勧告 7 件）。`np
 - **フィルターなしの `countDocuments` を書かない**。総件数は `countAll()`（`lib/db/count.ts`、`estimatedDocumentCount`）。フィルター付きの `countDocuments(filter)` はそのまま（`estimatedDocumentCount` はフィルターを受け付けない）。ESLint の `no-restricted-syntax` が app/ lib/ models/ tools/ で引数なし・空オブジェクトの `countDocuments` をエラーにする。`/api/v2/blocks` の `hasNextPage` は `limit + 1` 件取得で判定
 - **token レコードを削除しない**。コードのないアドレス（`eth_getCode` が `0x`）は `hidden: true, hiddenReason: 'no-code'` で非表示。tokentransfers が 1 件でもあるアドレス（selfdestruct の可能性）は自動で非表示にせず「要確認」として出す。`manual` と `no-code` は名前判定の自動パスで上書きしない（`STICKY_HIDDEN_REASONS`）
 - **コードのないアドレスを token として作らない**。`POST /api/launchpad/register` は DB 照会・ファクトリー照会の前に `eth_getCode` を見て 404（`code: NO_CODE`。既存レコードがあっても 200 を返さない）、`registerFactoryToken()` は `skipped`、`tools/tokens.ts` は ERC-20 / VRC-721 / LP の作成前に確認
-- `docs/njs/rpc-filter.js` の禁止プレフィックスや判定は変えない（本番と sha256 一致）。変える場合は本番への反映手順（cp → `nginx -t` → reload）を同じ PR に書く
+- `docs/njs/rpc-filter.js` の禁止プレフィックスや判定は変えない。2026-12-02 から、このフィルターを読み込む本番の台はない（TK04 の公開 RPC と、その名前 rpc2・apne4 をやめた。apne4 はその後 OSK01 の名前になった。TK04 の `/etc/nginx/njs/rpc-filter.js` は使われずに残っている）。同じ日に、文書から TK04 の名前を外した（例のホスト名は rpc.example.org）。また本番に入れるときは、このリポジトリの版を入れる（cp → `nginx -t` → reload）
 - バックアップ・復元・mongosh の手順は資格情報をコマンド行に出さない形で書く（`mongodump --config <uri を書いた YAML>`、`set -a; . .env; set +a` → `mongosh --nodb --eval 'const db = connect(process.env.MONGODB_URI); …'`）。`-p password` の例は書かない。管理ユーザーのパスワードの置き場所は「サーバー管理者の手元」とだけ書く
 
 ### 実装の要点

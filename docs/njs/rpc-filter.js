@@ -1,6 +1,5 @@
 /**
- * nginx njs filter for the public JSON-RPC endpoints (rpc2.virbicoin.com,
- * apne4.virbicoin.com, rpc2.digitalregion.jp, apne4.digitalregion.jp).
+ * nginx njs filter for public JSON-RPC endpoints.
  *
  * Install:  apt install libnginx-mod-http-js   (Debian nginx 1.26, njs 0.8.x)
  *           cp docs/njs/rpc-filter.js /etc/nginx/njs/rpc-filter.js

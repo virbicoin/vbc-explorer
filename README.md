@@ -929,7 +929,7 @@ Every route that accepts `limit` / `page` (including DataTables `start` / `lengt
 
 ### Public RPC Method Filter (nginx njs)
 
-The public JSON-RPC hostnames are fronted by nginx. [docs/njs/rpc-filter.js](docs/njs/rpc-filter.js) inspects every POST body (single call or batch) and answers `403` with a JSON-RPC error for methods starting with `trace_`, `parity_`, `debug_`, `personal_`, `admin_` or `miner_`, `400` for non-JSON bodies or non-string methods and `413` for bodies above the buffer; everything else is forwarded unchanged to the node. [docs/nginx-rpc.conf.example](docs/nginx-rpc.conf.example) shows the vhost wiring (`js_import`, `/_rpc_post`, `/_rpc`, `limit_req`); the node's own `--jsonrpc-apis` is not changed. The classifier is unit-tested in `tests/ops/rpc-filter.test.ts`.
+For public JSON-RPC hostnames fronted by nginx, [docs/njs/rpc-filter.js](docs/njs/rpc-filter.js) inspects every POST body (single call or batch) and answers `403` with a JSON-RPC error for methods starting with `trace_`, `parity_`, `debug_`, `personal_`, `admin_` or `miner_`, `400` for non-JSON bodies or non-string methods and `413` for bodies above the buffer; everything else is forwarded unchanged to the node. [docs/nginx-rpc.conf.example](docs/nginx-rpc.conf.example) shows the vhost wiring (`js_import`, `/_rpc_post`, `/_rpc`, `limit_req`); the node's own `--jsonrpc-apis` is not changed. The classifier is unit-tested in `tests/ops/rpc-filter.test.ts`.
 
 ### Security Features (v0.8.7)
 

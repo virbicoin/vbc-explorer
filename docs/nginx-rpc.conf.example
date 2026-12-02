@@ -1,16 +1,15 @@
-# nginx vhost example for the PUBLIC JSON-RPC endpoints (rpc2.virbicoin.com and
-# friends) with the njs method filter from docs/njs/rpc-filter.js.
+# nginx vhost example for a PUBLIC JSON-RPC endpoint with the njs method filter
+# from docs/njs/rpc-filter.js.
 #
 # Goal: trace_ / parity_ / debug_ / personal_ / admin_ / miner_ calls are answered
 # with 403 before they reach the node; everything else is proxied unchanged to
 # ovbc on 127.0.0.1:8329. The node's own --jsonrpc-apis stays as it is, so local
 # clients and the direct (ufw allow-listed) 8329 connections keep every API.
-# WebSocket (ws2.*, 8330) is not covered: ws-apis has no traces.
+# WebSocket (8330) is not covered: ws-apis has no traces.
 #
-# This file mirrors the production vhost. The only intended differences are
-# server_name, the certificate paths, the access_log line and the number of
-# server blocks: production has four (rpc2 and apne4 for virbicoin.com and for
-# digitalregion.jp), each with the same three locations as the one below.
+# Use one server block per public hostname, each with the same three locations as
+# the one below; only server_name, the certificate paths and the access_log line
+# differ between them.
 #
 # Install the module once:   apt install libnginx-mod-http-js   (adds load_module
 # to /etc/nginx/modules-enabled automatically), then  nginx -t && systemctl reload nginx.
@@ -35,10 +34,10 @@ limit_req_zone $binary_remote_addr zone=rpc_api:10m rate=30r/s;
 
 server {
     listen 443 ssl http2;
-    server_name rpc2.virbicoin.com;
+    server_name rpc.example.org;
 
     # ssl_certificate / ssl_certificate_key ...
-    # access_log /var/log/nginx/rpc2.access.log cloudflare;  (production logs with
+    # access_log /var/log/nginx/rpc.access.log cloudflare;  (production logs with
     # a `cloudflare` log_format that includes $http_cf_connecting_ip)
 
     # CORS for browser wallets: server context and `always`, so the 403 / 400
@@ -96,23 +95,23 @@ server {
 
 # ---- verification -----------------------------------------------------------
 # From outside:
-# curl -s -o /dev/null -w '%{http_code}\n' -X POST https://rpc2.virbicoin.com \
+# curl -s -o /dev/null -w '%{http_code}\n' -X POST https://rpc.example.org \
 #   -H 'content-type: application/json' \
 #   -d '{"jsonrpc":"2.0","method":"trace_block","params":["0x1"],"id":1}'        → 403
 # ... "method":"parity_netPeers" ...                                            → 403
 # ... "method":"eth_blockNumber" ...                                            → 200 with result
 # -d '[{"jsonrpc":"2.0","method":"eth_blockNumber","id":1},{"jsonrpc":"2.0","method":"trace_block","params":["0x1"],"id":2}]'  → 403 (batch)
-# curl -s https://rpc2.virbicoin.com/                                            → the port-4000 page
+# curl -s https://rpc.example.org/                                            → the port-4000 page
 #
 # Large responses are byte-identical through the filter and directly. Run on the
 # host with a block that has many transactions (block 262637 = 0x401ed, 258 txs):
 # BODY='{"jsonrpc":"2.0","method":"eth_getBlockByNumber","params":["0x401ed",true],"id":1}'
 # curl -s -X POST http://127.0.0.1:8329 -H 'content-type: application/json' -d "$BODY" > /tmp/direct.json
-# curl -s -X POST https://rpc2.virbicoin.com -H 'content-type: application/json' -d "$BODY" > /tmp/filtered.json
+# curl -s -X POST https://rpc.example.org -H 'content-type: application/json' -d "$BODY" > /tmp/filtered.json
 # cmp /tmp/direct.json /tmp/filtered.json && echo identical                      → identical (about 462 KB)
 #
 # Rate limit (30 r/s, burst 50): 80 parallel requests from one address → mostly 200, some 503
-# seq 80 | xargs -P 80 -I{} curl -s -o /dev/null -w '%{http_code}\n' -X POST https://rpc2.virbicoin.com \
+# seq 80 | xargs -P 80 -I{} curl -s -o /dev/null -w '%{http_code}\n' -X POST https://rpc.example.org \
 #   -H 'content-type: application/json' -d '{"jsonrpc":"2.0","method":"eth_blockNumber","id":1}' | sort | uniq -c
 #
 # On the host: curl -X POST http://127.0.0.1:8329 ... trace_block              → still answered (internal use)
