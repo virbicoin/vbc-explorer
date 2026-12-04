@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
-import Link from 'next/link';
+import Link from '@/components/Link';
 import Image from 'next/image';
 import { ClipboardDocumentIcon, CubeIcon, UsersIcon, ClockIcon } from '@heroicons/react/24/outline';
 

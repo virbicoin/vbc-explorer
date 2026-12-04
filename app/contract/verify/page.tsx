@@ -10,7 +10,7 @@ import {
   InformationCircleIcon,
 } from '@heroicons/react/24/outline';
 import { useSearchParams } from 'next/navigation';
-import Link from 'next/link';
+import Link from '@/components/Link';
 import { EVM_VERSIONS } from '@/lib/contract/solc-utils';
 
 interface VerificationResult {

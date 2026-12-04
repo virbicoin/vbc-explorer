@@ -2,7 +2,7 @@
 
 import { use } from 'react';
 import { useState, useEffect } from 'react';
-import Link from 'next/link';
+import Link from '@/components/Link';
 import { ArrowLeftIcon, CubeIcon } from '@heroicons/react/24/outline';
 import { getCurrencySymbol, initializeCurrencyConfig } from '../../../../lib/client-config';
 import { initializeCurrency } from '../../../../lib/bigint-utils';

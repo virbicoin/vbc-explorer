@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState, use, useMemo } from 'react';
-import Link from 'next/link';
+import Link from '@/components/Link';
 import TokenIcon from '@/components/TokenIcon';
 import { useDexConfig } from '@/hooks/useDexConfig';
 import { useTokenConfig } from '@/hooks/useTokenConfig';

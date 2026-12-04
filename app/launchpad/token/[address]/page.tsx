@@ -15,7 +15,7 @@ import { TokenFactoryABI, ERC20ABI } from '@/abi/TokenFactoryABI';
 import { useLaunchpadConfig, type LegacyFactory } from '@/hooks/useLaunchpadConfig';
 import { normalizeLegacyLogoUrl } from '@/lib/utils';
 import { Web3Provider } from '@/lib/dex/providers';
-import Link from 'next/link';
+import Link from '@/components/Link';
 import ListOnDexModal from './components/ListOnDexModal';
 
 type ActionModalType = 'transfer' | 'approve' | 'burn' | null;

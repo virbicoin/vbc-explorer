@@ -39,6 +39,7 @@ Practical instructions for AI coding agents working in this repository.
 - Preserve response patterns from `lib/api-response.ts` for consistency.
 - Server-side code (API routes, tools, DB layer) should log via `lib/logger.ts` instead of `console.*`.
 - When extracting pure logic, add Vitest coverage under `tests/` and keep behavior identical.
+- Links: import `Link` from `@/components/Link`, never from `next/link` (ESLint rejects it). The wrapper turns background prefetching off: with the Next.js default a list page fetched every visible link (up to 130 requests per page view), and an intrusion-prevention system in front of the explorer banned ordinary visitors as crawlers. Pass `prefetch` only on a link that is worth fetching ahead, never on the links of a list.
 - Language: every public-facing text is English — UI strings, README / AGENTS.md / docs, code comments, tool output, commit messages, PR titles and bodies. `CLAUDE.md` is the only file written in Japanese.
 
 ## API Security Checklist

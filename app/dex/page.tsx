@@ -3,7 +3,7 @@
 import { Suspense, useState, useEffect, useCallback, useMemo } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
-import Link from 'next/link';
+import Link from '@/components/Link';
 import {
   ArrowsRightLeftIcon,
   CircleStackIcon,

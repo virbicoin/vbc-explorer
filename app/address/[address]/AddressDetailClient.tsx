@@ -3,7 +3,7 @@
 import { use } from 'react';
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
+import Link from '@/components/Link';
 import DisplayName, { displayNameText } from '@/components/DisplayName';
 import Image from 'next/image';
 import {

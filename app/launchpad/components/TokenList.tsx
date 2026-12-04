@@ -7,7 +7,7 @@ import { TokenFactoryV2ABI } from '@/abi/TokenFactoryV2ABI';
 import { TokenFactoryABI, ERC20ABI } from '@/abi/TokenFactoryABI';
 import { useLaunchpadConfig, type LegacyFactory } from '@/hooks/useLaunchpadConfig';
 import { normalizeLegacyLogoUrl } from '@/lib/utils';
-import Link from 'next/link';
+import Link from '@/components/Link';
 
 // Dead address - tokens sent here are considered burned
 const DEAD_ADDRESS = '0x000000000000000000000000000000000000dead' as const;

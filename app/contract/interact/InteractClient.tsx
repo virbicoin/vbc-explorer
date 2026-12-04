@@ -6,7 +6,7 @@
  * through the explorer's server, and nothing is sent that the wallet's owner did not confirm.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/Link';
 import { useSearchParams } from 'next/navigation';
 import {
   useAccount,

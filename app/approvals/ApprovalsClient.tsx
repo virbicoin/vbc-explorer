@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
-import Link from 'next/link';
+import Link from '@/components/Link';
 import { useAccount, useWriteContract, useWaitForTransactionReceipt } from 'wagmi';
 import { erc20Abi, type Address } from 'viem';
 import { ShieldCheckIcon, ArrowPathIcon } from '@heroicons/react/24/outline';

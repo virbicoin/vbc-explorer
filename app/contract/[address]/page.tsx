@@ -15,7 +15,7 @@ import {
   ShieldCheckIcon,
   ShieldExclamationIcon,
 } from '@heroicons/react/24/outline';
-import Link from 'next/link';
+import Link from '@/components/Link';
 import DisplayName, { displayNameText } from '@/components/DisplayName';
 import { initializeCurrencyConfig, getCurrencySymbol } from '../../../lib/client-config';
 import { formatTokenAmount } from '@/lib/utils/format';

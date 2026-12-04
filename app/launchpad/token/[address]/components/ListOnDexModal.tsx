@@ -12,7 +12,7 @@ import {
 } from 'wagmi';
 import { getDexContracts, FACTORY_ABI, ERC20_ABI, ROUTER_ABI } from '@/lib/dex/config';
 import { getRouterKind } from '@/lib/dex/hooks';
-import Link from 'next/link';
+import Link from '@/components/Link';
 import { getCurrencySymbol, initializeCurrencyConfig } from '@/lib/client-config';
 
 interface ListOnDexModalProps {

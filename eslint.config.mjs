@@ -65,6 +65,27 @@ export default [
     },
   },
   {
+    // Links go through components/Link.tsx, which turns background prefetching off. With
+    // next/link directly, a list page fetches every visible link (up to 130 requests per page
+    // view) and an ordinary visitor looks like a crawler to a rate limiter in front of the explorer.
+    files: ['**/*.{ts,tsx}'],
+    ignores: ['components/Link.tsx'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'next/link',
+              message:
+                "Import Link from '@/components/Link' (next/link with background prefetching off).",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ['**/*.{ts,tsx}'],
     rules: {
       ...js.configs.recommended.rules,

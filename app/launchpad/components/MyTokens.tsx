@@ -9,7 +9,7 @@ import { ERC20ABI } from '@/abi/TokenFactoryABI';
 import { useLaunchpadConfig } from '@/hooks/useLaunchpadConfig';
 import { normalizeLegacyLogoUrl } from '@/lib/utils';
 import { ConnectWalletButton } from './ConnectWalletButton';
-import Link from 'next/link';
+import Link from '@/components/Link';
 
 interface TokenInfo {
   address: string;
