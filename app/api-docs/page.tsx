@@ -520,10 +520,10 @@ const apiCategories: ApiCategory[] = [
       {
         method: 'GET',
         path: '/api/block/[number]',
-        description: 'Get block details by number',
-        params: ['number (required) - Block number'],
+        description: 'Get block details by number or hash',
+        params: ['number (required) - Block number, block hash, or a tag such as latest'],
         response:
-          '{"number":...,"hash":"0x...","timestamp":...,"miner":"0x...","transactions":[...]}',
+          '{"block":{"number":...,"hash":"0x...","timestamp":...,"miner":"0x..."},"transactions":[...]}',
         sampleUrl: '/api/block/1',
       },
       {

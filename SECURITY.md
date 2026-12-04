@@ -303,7 +303,7 @@ API responses follow a standardized format defined in `lib/api-response.ts`:
   - Transaction hash format validation
   - Rate limiting
 - Added input validation to `/api/block/[number]`:
-  - Block number format validation
+  - Block number, block hash or block tag format validation
   - Rate limiting
 - Enhanced main Blockscout API (`/api?module=...`):
   - Added rate limiting (100 req/min)
@@ -349,7 +349,7 @@ API responses follow a standardized format defined in `lib/api-response.ts`:
 | Endpoint Category | Validation | Rate Limit | Auth | Notes |
 |-------------------|------------|------------|------|-------|
 | `/api/address/*` | ✅ | ✅ | - | Address format validated |
-| `/api/block/*` | ✅ | ✅ | - | Block number validated |
+| `/api/block/*` | ✅ | ✅ | - | Block number, hash or tag validated |
 | `/api/tx/*` | ✅ | ✅ | - | Hash format validated |
 | `/api/contract/*` | ✅ | ✅ | - | All inputs validated |
 | `/api/tokens/*` | ✅ | ✅ | - | Address validated |

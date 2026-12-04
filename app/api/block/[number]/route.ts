@@ -1,14 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getTransactionTypeGlobal } from '../../../../lib/transaction-utils';
 import { apiCache, CACHE_TTL } from '../../../../lib/cache';
-import {
-  isValidBlockNumber,
-  checkRateLimit,
-  getClientIp,
-  getSecurityHeaders,
-} from '../../../../lib/security';
+import { isValidBlockNumber, isValidHash, getSecurityHeaders } from '../../../../lib/security';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
 import { getClient } from '@/lib/web3/provider';
+import type { BlockTag } from 'viem';
 
 // Utility: recursively converts BigInt values inside unknown structures to string while preserving shape
 function convertBigIntToString(obj: unknown): unknown {
@@ -47,6 +43,19 @@ interface EthTransaction {
   input?: string;
 }
 
+/**
+ * What the path names: a block number, a block hash (the pages link blocks by hash too), or one
+ * of the node's block tags such as `latest`. Null for anything else.
+ */
+function blockQuery(
+  param: string
+): { blockNumber: bigint } | { blockHash: `0x${string}` } | { blockTag: BlockTag } | null {
+  if (isValidHash(param)) return { blockHash: param as `0x${string}` };
+  if (/^\d+$/.test(param)) return { blockNumber: BigInt(param) };
+  if (isValidBlockNumber(param)) return { blockTag: param as BlockTag };
+  return null;
+}
+
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ number: string }> }
@@ -55,23 +64,21 @@ export async function GET(
     const limited = enforceRateLimit(request, 'api');
     if (limited) return limited;
 
-    const resolvedParams = await params;
-    const blockNumber = resolvedParams.number;
-
-    // Validate block number
-    if (!isValidBlockNumber(blockNumber)) {
+    const query = blockQuery((await params).number);
+    if (!query) {
       return NextResponse.json(
-        { error: 'Invalid block number format' },
+        { error: 'Invalid block number or hash' },
         { status: 400, headers: getSecurityHeaders() }
       );
     }
 
-    // Get block information
+    // Get block information. The pending block is not a block yet (no hash; some clients give it
+    // no number either): there is nothing to show for it.
     const block = await getClient()
-      .getBlock({ blockNumber: BigInt(blockNumber), includeTransactions: true })
+      .getBlock({ ...query, includeTransactions: true })
       .catch(() => null);
 
-    if (!block) {
+    if (!block || block.number === null || block.hash === null) {
       return NextResponse.json(
         { error: 'Block not found' },
         { status: 404, headers: getSecurityHeaders() }

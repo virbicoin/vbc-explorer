@@ -1802,7 +1802,7 @@ VirBiCoin (8 VBC, 1 VBC less every 2,100,000 blocks from block 4,200,000, down t
 
 ### Blockchain Data APIs
 - `GET /api/blocks` - Blocks, newest first (`page`, `limit`), each with its transaction count
-- `GET /api/block/[number]` - One block with its transactions, read from the node
+- `GET /api/block/[number]` - One block with its transactions, read from the node (`[number]` is a block number, a block hash, or a tag such as `latest`)
 - `GET /api/transactions` - Transactions, newest first (`page`, `limit`)
 - `GET /api/tx/[hash]` - Transaction details by hash
 - `GET /api/blockheight` - Current blockchain height
