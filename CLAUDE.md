@@ -690,7 +690,13 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 
 ### 本番反映時の注意
 - 通常の手順（ビルドと再起動）だけ。config.json と DB の変更はない
-- 前に CrowdSec などを置いていて、反映まで間があるときは、その間だけ上のルールを「記録だけ」（`cscli simulation enable crowdsecurity/http-crawl-non_statics` と `systemctl reload crowdsec`）にし、反映したら戻す（`cscli simulation disable …`）。本番の TK04 と OSK01 は 2026-12-04 22:37 からこの状態
+- 前に CrowdSec などを置いていて、反映まで間があるときは、その間だけ上のルールを「記録だけ」（`cscli simulation enable crowdsecurity/http-crawl-non_statics` と `systemctl reload crowdsec`）にし、反映したら戻す（`cscli simulation disable …`）
+
+### 本番（r49、2026-12-04〜05、承認あり）
+- TK04: 12-04 23:48:27 に 1d42e58 → 1a955ed（ビルドして再起動）。OSK01: 12-05 00:04:09 に、TK04 のビルドをそのまま写して再起動（OSK01 ではビルドしない。`.env` と config.json はそのまま）
+- 本番の画面を、実際のブラウザー（ヘッドレスの Chromium）で数えた。直す前の TK04 は、ホーム 70 件 / 水位 49、ブロック一覧 132 件 / 111、取引一覧 134 件 / 109 で、どれも 2 秒前後で検知された。直した後は TK04・OSK01 とも、ホーム・一覧・トークン・コントラクト・DEX・統計、5 ページ続けての移動、リンクにポインターを乗せる、のどれも先読み 0 件、水位 6 以下
+- API の応答 249 個は、前後で同じ（違ったのは 13 個で、どれも時間で変わる値）
+- CrowdSec の「記録だけ」は、TK04 が 12-04 22:36:57〜12-05 00:06:57、OSK01 が 22:37:30〜00:07:17。この間に、このルールが記録した閲覧者はいない。いまは両台とも通常（止める）
 
 ## 修正（2026-12-02）: ホームと統計の値・ガストラッカー・取引のログ
 
