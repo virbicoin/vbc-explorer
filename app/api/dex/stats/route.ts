@@ -10,6 +10,7 @@ import {
 } from '@/lib/dex/market';
 import { baseSide } from '@/lib/dex/geckoterminal';
 import { logger } from '@/lib/logger';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 /**
  * DEX Stats API: prices, TVL, 24-hour volume, fees, trades and traders of the listed pools
@@ -24,7 +25,9 @@ import { logger } from '@/lib/logger';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-export async function GET() {
+export async function GET(request: Request) {
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
   try {
     const config = loadConfig();
     const snapshot = await marketSnapshot();

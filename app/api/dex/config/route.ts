@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { fetchDexConfig, getNativeToken } from '@/lib/dex/contract-service';
 import { loadConfig, tokenLogoUrl } from '@/lib/config';
 import { getTokenLogos, setServerDexConfig } from '@/lib/dex/cache-service';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -26,6 +27,8 @@ function serializeForJson(obj: unknown): unknown {
 }
 
 export async function GET(request: Request) {
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
   try {
     // Load configuration from config.json
     const appConfig = loadConfig();

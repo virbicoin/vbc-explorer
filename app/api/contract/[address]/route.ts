@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Contract } from '@/models/index';
 import { connectToDatabase } from '@/lib/db';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ address: string }> }
 ) {
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
   try {
     await connectToDatabase();
 

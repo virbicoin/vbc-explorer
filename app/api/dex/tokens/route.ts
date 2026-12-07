@@ -5,6 +5,7 @@ import { loadConfig, tokenLogoUrl } from '@/lib/config';
 import { fetchDexConfig, getNativeToken } from '@/lib/dex/contract-service';
 import { setServerDexConfig } from '@/lib/dex/cache-service';
 import { callContract } from '@/lib/web3/provider';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 // Load blacklist from config
 const config = loadConfig();
@@ -197,7 +198,9 @@ async function getTokensWithPairs(): Promise<{
   return { tokens: tokensWithPairs, wrappedNativeAddress: WRAPPED_NATIVE_ADDRESS };
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
   try {
     // Load configuration
     const appConfig = loadConfig();

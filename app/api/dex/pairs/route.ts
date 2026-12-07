@@ -4,6 +4,7 @@ import { loadConfig, tokenLogoUrl } from '@/lib/config';
 import { fetchDexConfig, getNativeToken } from '@/lib/dex/contract-service';
 import { getTokenLogos, setServerDexConfig } from '@/lib/dex/cache-service';
 import { callContract } from '@/lib/web3/provider';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -185,7 +186,9 @@ async function getTokenInfo(
   }
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
   try {
     const appConfig = loadConfig();
 

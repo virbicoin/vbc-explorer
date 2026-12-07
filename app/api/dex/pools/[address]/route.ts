@@ -12,6 +12,7 @@ import {
   poolWindows,
 } from '@/lib/dex/market';
 import { logger } from '@/lib/logger';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -20,6 +21,8 @@ export const revalidate = 0;
 const LP_DECIMALS = 18;
 
 export async function GET(request: Request, { params }: { params: Promise<{ address: string }> }) {
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
   try {
     const { address } = await params;
     if (!address || !isAddress(address)) {

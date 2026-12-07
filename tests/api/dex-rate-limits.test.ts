@@ -1,8 +1,8 @@
 /**
- * The DEX's feeds in the GeckoTerminal, CoinMarketCap and DefiLlama formats
- * (app/api/dex/geckoterminal, cmc and defillama) apply the `api` rate limit before they do
- * anything else. The routes are read from disk, so a route that is added to one of these
- * families without the limit fails here.
+ * Every DEX API route (app/api/dex: the GeckoTerminal, CoinMarketCap and DefiLlama feeds and
+ * the routes the DEX pages read) and the contract record route (app/api/contract/[address])
+ * apply the `api` rate limit before they do anything else. The routes are read from disk, so a
+ * route that is added below app/api/dex without the limit fails here.
  */
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -28,7 +28,17 @@ function routeFiles(directory: string): string[] {
     .sort();
 }
 
-const routes = FAMILIES.flatMap((family) => routeFiles(`app/api/dex/${family}`));
+const routes = [...routeFiles('app/api/dex'), 'app/api/contract/[address]/route.ts'];
+
+/** The routes that had no limit before 2026-12-08. */
+const LATE_ROUTES = [
+  'app/api/dex/config/route.ts',
+  'app/api/dex/pairs/route.ts',
+  'app/api/dex/pools/[address]/route.ts',
+  'app/api/dex/stats/route.ts',
+  'app/api/dex/tokens/route.ts',
+  'app/api/contract/[address]/route.ts',
+];
 
 /** `app/api/dex/cmc/trades/[pair]/route.ts` → `/api/dex/cmc/trades/x` */
 const urlPath = (file: string) =>
@@ -44,7 +54,7 @@ const freshIp = () => {
   return `198.51.${100 + Math.floor(ipCounter / 250)}.${(ipCounter % 250) + 1}`;
 };
 
-describe('rate limit of the GeckoTerminal, CoinMarketCap and DefiLlama feeds', () => {
+describe('rate limit of the DEX API and the contract record route', () => {
   const handlers = new Map<string, RouteHandler>();
 
   beforeAll(async () => {
@@ -71,6 +81,10 @@ describe('rate limit of the GeckoTerminal, CoinMarketCap and DefiLlama feeds', (
     for (const family of FAMILIES) {
       expect(routes.filter((file) => file.startsWith(`app/api/dex/${family}/`))).not.toEqual([]);
     }
+  });
+
+  it('covers the routes of the DEX pages and the contract record route', () => {
+    expect(routes).toEqual(expect.arrayContaining(LATE_ROUTES));
   });
 
   it.each(routes)('%s refuses a client that is over the api limit', async (file) => {

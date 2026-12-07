@@ -890,7 +890,7 @@ Limits are keyed on the **client IP taken from one trusted header only** (`TRUST
 
 | Bucket | Limit | Routes |
 |--------|-------|--------|
-| `api` | 100/min | the read APIs, including the GeckoTerminal / CoinMarketCap / DefiLlama feeds under `/api/dex/` (the few routes without a limit are listed in [SECURITY.md](SECURITY.md)) |
+| `api` | 100/min | the read APIs, including every route under `/api/dex/` (the DEX pages' routes and the GeckoTerminal / CoinMarketCap / DefiLlama feeds) and `GET /api/contract/[address]` |
 | `verify` | 5/min | `/api/compile`, `/api/contract/verify`, v2 verification, Etherscan `verifysourcecode` (compiles queue in the solc worker, see below) |
 | `write` | 10/min | `POST /api/launchpad/register`, `POST /api/launchpad/sync` (chain-authenticated writes) |
 | `interact` | 30/min | `/api/contract/interact` |

@@ -355,11 +355,12 @@ API responses follow a standardized format defined in `lib/api-response.ts`:
 | `/api/dex/geckoterminal/*` | ✅ | ✅ | - | Read-only, address validated; `api` bucket, `429` in GeckoTerminal's error format (December 2026) |
 | `/api/dex/cmc/*` | ✅ | ✅ | - | Read-only; `api` bucket (December 2026) |
 | `/api/dex/defillama/*` | ✅ | ✅ | - | Read-only; `api` bucket (December 2026) |
-| `/api/dex/config`, `pairs`, `pools/*`, `stats`, `tokens` | ✅ | - | - | Read-only, read by the DEX pages |
+| `/api/dex/config`, `pairs`, `pools/*`, `stats`, `tokens` | ✅ | ✅ | - | Read-only, read by the DEX pages; `api` bucket (December 2026) |
+
+Every API route applies a limit: most call `enforceRateLimit` or `withRateLimit` at the top of the handler, the Blockscout v2 routes get the `api` bucket from `v2Route`, and the CSV export keeps a stricter limit of its own (10/min). `tests/api/dex-rate-limits.test.ts` reads every route below `app/api/dex` from disk, and `GET /api/contract/[address]`, and checks that each refuses a client over the `api` limit.
 
 ### Remaining Recommendations
 
-- Add rate limiting to the routes that still apply none: the DEX routes the DEX pages read (`/api/dex/config`, where `?refresh=true` reads the node again, `/api/dex/pairs`, `/api/dex/pools/[address]`, `/api/dex/stats`, `/api/dex/tokens`) and `GET /api/contract/[address]`. The GeckoTerminal, CoinMarketCap and DefiLlama feeds are limited since December 2026 (`tests/api/dex-rate-limits.test.ts` covers every route of the three)
 - Implement request logging for security monitoring
 - Regular dependency audits with `npm audit`
 
