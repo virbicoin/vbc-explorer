@@ -3,6 +3,7 @@ import { loadConfig, getNetworkName } from '@/lib/config';
 import { getWrappedNativeAddress } from '@/lib/dex/cache-service';
 import { displaySymbol, marketSnapshot } from '@/lib/dex/market';
 import { logger } from '@/lib/logger';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 /**
  * DefiLlama Protocol Info API: the DEX with its TVL and pools (lib/dex/market.ts). A pool with
@@ -16,7 +17,9 @@ import { logger } from '@/lib/logger';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-export async function GET() {
+export async function GET(request: Request) {
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
   try {
     const config = loadConfig();
     const nativeSymbol = config.currency?.symbol || 'ETH';

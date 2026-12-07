@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { callContract } from '@/lib/web3/provider';
 import { loadConfig } from '@/lib/config';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -33,7 +34,9 @@ interface Asset {
 let assetsCache: { data: Record<string, Asset>; timestamp: number } | null = null;
 const CACHE_DURATION = 300000; // 5 minutes
 
-export async function GET() {
+export async function GET(request: Request) {
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
   try {
     // Check cache
     if (assetsCache && Date.now() - assetsCache.timestamp < CACHE_DURATION) {

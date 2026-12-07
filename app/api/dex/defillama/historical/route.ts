@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { loadConfig, getNetworkName } from '@/lib/config';
 import { tvlHistory } from '@/lib/dex/market';
 import { logger } from '@/lib/logger';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 /**
  * DefiLlama Historical TVL API (DefiLlama's `/protocol/{protocol}` format)
@@ -18,7 +19,9 @@ export const revalidate = 0;
 
 const DAYS = 30;
 
-export async function GET() {
+export async function GET(request: Request) {
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
   try {
     const config = loadConfig();
     const nativeSymbol = config.currency?.symbol || 'ETH';

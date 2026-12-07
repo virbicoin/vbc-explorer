@@ -12,6 +12,7 @@ import { displayName, displaySymbol, marketPool, poolCandles, usdPricesAt } from
 import { API_HEADERS, baseSide, errorResponse, optionsResponse } from '@/lib/dex/geckoterminal';
 import { validatePagination } from '@/lib/security/validation';
 import { logger } from '@/lib/logger';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -19,6 +20,8 @@ export const revalidate = 0;
 const TIMEFRAME_SECONDS: Record<string, number> = { minute: 60, hour: 3600, day: 86400 };
 
 export async function GET(request: Request, { params }: { params: Promise<{ pool: string }> }) {
+  const limited = enforceRateLimit(request, 'api', { format: 'jsonapi' });
+  if (limited) return limited;
   try {
     const { pool: address } = await params;
     const { searchParams } = new URL(request.url);

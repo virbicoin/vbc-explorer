@@ -123,6 +123,13 @@ describe('enforceRateLimit', () => {
       message: 'Rate limit exceeded',
       result: null,
     });
+    // GeckoTerminal's JSON:API errors, with the same status and Retry-After as the other formats
+    const jsonapi = enforceRateLimit(request, 'verify', { format: 'jsonapi' });
+    expect(jsonapi?.status).toBe(429);
+    expect(Number(jsonapi?.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(await jsonapi?.json()).toEqual({
+      errors: [{ status: '429', title: 'Rate limit exceeded' }],
+    });
   });
 
   it('counts repeated denials per IP across buckets (abuse warning threshold)', () => {

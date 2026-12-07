@@ -10,6 +10,7 @@ import {
   tvlNow,
 } from '@/lib/dex/market';
 import { logger } from '@/lib/logger';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 /**
  * DefiLlama Protocol API: the DEX's TVL with its change over 1 hour, 1 day and 7 days, its
@@ -24,7 +25,9 @@ import { logger } from '@/lib/logger';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-export async function GET() {
+export async function GET(request: Request) {
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
   try {
     const config = loadConfig();
     const chainName = getNetworkName();

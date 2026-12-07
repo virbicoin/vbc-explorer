@@ -162,11 +162,13 @@ import { GET as cmcTickerGet } from '@/app/api/dex/cmc/ticker/route';
 import { GET as cmcTradesGet } from '@/app/api/dex/cmc/trades/[pair]/route';
 import { GET as historicalGet } from '@/app/api/dex/defillama/historical/route';
 import { GET as defillamaPoolsGet } from '@/app/api/dex/defillama/pools/route';
+import { GET as defillamaTvlGet } from '@/app/api/dex/defillama/tvl/route';
 import { GET as farmsGet } from '@/app/api/dex/farms/route';
 import { GET as geckoPoolsGet } from '@/app/api/dex/geckoterminal/pools/route';
 import { GET as geckoTradesGet } from '@/app/api/dex/geckoterminal/trades/[pool]/route';
 import { GET as geckoOhlcvGet } from '@/app/api/dex/geckoterminal/ohlcv/[pool]/route';
 import { GET as cmcOrderbookGet } from '@/app/api/dex/cmc/orderbook/[pair]/route';
+import { RATE_LIMITS } from '@/lib/security/rate-limits';
 
 const { WCOIN, GEM, P1, P2, P3, E18, pad } = C;
 const ALICE = pad('a11ce');
@@ -431,7 +433,7 @@ describe('DEX APIs', () => {
   });
 
   it('CoinMarketCap: the 24-hour volume, change, high and low come from the trades', async () => {
-    const summary = await (await cmcSummaryGet()).json();
+    const summary = await (await cmcSummaryGet(request('/api/dex/cmc/summary'))).json();
     const pair = summary.COIN_USDT;
     expect(pair.last_price).toBeCloseTo(nativeNow, 12);
     expect(pair.lowest_ask).toBeCloseTo(nativeNow / 0.997, 12);
@@ -445,7 +447,7 @@ describe('DEX APIs', () => {
     // the blacklisted pair of dex.lpTokens is in no answer
     expect(Object.keys(summary).sort()).toEqual(['COIN_GEM', 'COIN_USDT']);
 
-    const ticker = await (await cmcTickerGet()).json();
+    const ticker = await (await cmcTickerGet(request('/api/dex/cmc/ticker'))).json();
     expect(Object.keys(ticker).sort()).toEqual(['COIN_GEM', 'COIN_USDT']);
     expect(ticker.COIN_GEM).toMatchObject({
       base_id: WCOIN,
@@ -492,8 +494,8 @@ describe('DEX APIs', () => {
   });
 
   it('DefiLlama history: the daily TVL from past reserves, the same every time', async () => {
-    const first = await (await historicalGet()).json();
-    const second = await (await historicalGet()).json();
+    const first = await (await historicalGet(request('/api/dex/defillama/historical'))).json();
+    const second = await (await historicalGet(request('/api/dex/defillama/historical'))).json();
     expect(second).toEqual(first);
     const points = first.chainTvls.Testnet.tvl as Array<{
       date: number;
@@ -508,7 +510,7 @@ describe('DEX APIs', () => {
   });
 
   it('GeckoTerminal pools: prices, changes, trades and creation from the chain; null when unknown', async () => {
-    const { data } = await (await geckoPoolsGet()).json();
+    const { data } = await (await geckoPoolsGet(request('/api/dex/geckoterminal/pools'))).json();
     expect(
       data.map((item: { attributes: { address: string } }) => item.attributes.address)
     ).toEqual([P1, P2, P3]);
@@ -567,6 +569,45 @@ describe('DEX APIs', () => {
     expect(list[1][5]).toBeCloseTo(0.1, 12);
     expect(list[2][4]).toBeCloseTo(nativeNow, 12);
   });
+
+  it('rate limit: each feed answers a client its minute of requests, then refuses in its own format', async () => {
+    const from = (ip: string, path: string) =>
+      new NextRequest(`https://explorer.example${path}`, { headers: { 'x-client-ip': ip } });
+    const feeds: Array<{
+      handler: (request: NextRequest) => Promise<Response>;
+      path: string;
+      refusal: unknown;
+    }> = [
+      {
+        handler: geckoPoolsGet,
+        path: '/api/dex/geckoterminal/pools',
+        refusal: { errors: [{ status: '429', title: 'Rate limit exceeded' }] },
+      },
+      {
+        handler: cmcSummaryGet,
+        path: '/api/dex/cmc/summary',
+        refusal: { error: 'Rate limit exceeded', retryAfter: expect.any(Number) },
+      },
+      {
+        handler: defillamaTvlGet,
+        path: '/api/dex/defillama/tvl',
+        refusal: { error: 'Rate limit exceeded', retryAfter: expect.any(Number) },
+      },
+    ];
+    // the clock stands still in these tests, so no request comes back to a client during them
+    for (const [index, { handler, path, refusal }] of feeds.entries()) {
+      const client = `203.0.113.${50 + index}`;
+      for (let i = 0; i < RATE_LIMITS.api.perMinute; i++) {
+        expect((await handler(from(client, path))).status).toBe(200);
+      }
+      const refused = await handler(from(client, path));
+      expect(refused.status).toBe(429);
+      expect(Number(refused.headers.get('Retry-After'))).toBeGreaterThan(0);
+      expect(await refused.json()).toEqual(refusal);
+      // the limit is per client: another one is still answered
+      expect((await handler(from('203.0.113.60', path))).status).toBe(200);
+    }
+  });
 });
 
 describe('farms', () => {
@@ -600,7 +641,12 @@ describe('farms', () => {
     expect(response.status).toBe(200);
     expect((await response.json()).data).toEqual(farms);
 
-    const { data } = await (await defillamaPoolsGet()).json();
+    const pools = await defillamaPoolsGet(
+      new NextRequest('https://explorer.example/api/dex/defillama/pools', {
+        headers: { 'x-client-ip': '203.0.113.10' },
+      })
+    );
+    const { data } = await pools.json();
     const reward = new Map(
       (data as Array<{ pool: string; apyReward: number | null }>).map((pool) => [
         pool.pool,

@@ -57,25 +57,23 @@ CMC_API_KEY=your_coinmarketcap_api_key
 
 #### Rate Limiting
 
-The explorer implements rate limiting on sensitive endpoints:
+API routes apply a limit per client at the top of their handler, with `enforceRateLimit()` or `withRateLimit()` from `lib/security/rate-limits.ts`. A limit is a token bucket keyed on the client IP, which is read from the one trusted header the reverse proxy sets (`TRUSTED_IP_HEADER`, default `X-Client-IP`). Requests without a valid trusted IP share one bucket with a tenth of the limit.
 
-- `/api/contract/verify` - 5 requests per 15 minutes
-- `/api/contracts` - 60 requests per minute
-- `/api/address/*` - 100 requests per 15 minutes
-- `/api/tokens/*` - 100 requests per 15 minutes
+| Bucket | Limit | Routes |
+|--------|-------|--------|
+| `api` | 100/min | read APIs, including the GeckoTerminal, CoinMarketCap and DefiLlama feeds under `/api/dex/` |
+| `verify` | 5/min | contract verification and compilation |
+| `interact` | 30/min | `/api/contract/interact` |
+| `tokenMetadata` | 10/min | NFT metadata (`/api/tokens/[address]?tokenId=`, v2 token instances) |
+| `write` | 10/min | `POST /api/launchpad/register`, `POST /api/launchpad/sync` |
+| `launchpad` | 30/min | Launchpad reads |
+| `relay` | 60/min | `/api/web3relay` |
+| `trace` | 30/min | `/api/v2/transactions/{hash}/raw-trace`, counted besides `api` |
+| `bulk` | 10/min | Etherscan-format list pages of more than 1000 rows, counted besides `api` |
 
-Configure rate limits in `config.json`:
+A client over a limit gets `429` with `Retry-After`, in the error shape of the API family it asked: `{ error, retryAfter }` by default, `{ message }` for the Blockscout v2 routes, the Etherscan envelope for `/api?module=...`, and GeckoTerminal's `{ errors: [{ status, title }] }` under `/api/dex/geckoterminal`.
 
-```json
-{
-  "api": {
-    "rateLimit": {
-      "windowMs": 900000,
-      "max": 100
-    }
-  }
-}
-```
+The buckets are defined in code (`RATE_LIMITS`); `config.json` has no rate limit setting. The routes that apply no limit yet are listed under [Remaining Recommendations](#remaining-recommendations). See "Rate Limiting and the Client IP" in the README for the reverse proxy side.
 
 #### CORS Configuration
 
@@ -138,7 +136,7 @@ The following security headers are automatically applied via `proxy.ts` (Next.js
 Contract verification includes:
 
 - **Size limits** - Maximum 500KB source code
-- **Rate limiting** - 5 verifications per 15 minutes
+- **Rate limiting** - 5 verifications per minute
 - **Content-Type validation** - JSON only
 - **Solc compiler sandboxing** (recommended)
 
@@ -354,16 +352,17 @@ API responses follow a standardized format defined in `lib/api-response.ts`:
 | `/api/contract/*` | ✅ | ✅ | - | All inputs validated |
 | `/api/tokens/*` | ✅ | ✅ | - | Address validated |
 | `/api/launchpad/*` | ✅ | ✅ | - | NoSQL injection fixed |
-| `/api/dex/geckoterminal/*` | ✅ | - | - | Read-only, address validated |
-| `/api/dex/cmc/*` | ✅ | - | - | Read-only |
-| `/api/dex/defillama/*` | ✅ | - | - | Read-only |
+| `/api/dex/geckoterminal/*` | ✅ | ✅ | - | Read-only, address validated; `api` bucket, `429` in GeckoTerminal's error format (December 2026) |
+| `/api/dex/cmc/*` | ✅ | ✅ | - | Read-only; `api` bucket (December 2026) |
+| `/api/dex/defillama/*` | ✅ | ✅ | - | Read-only; `api` bucket (December 2026) |
+| `/api/dex/config`, `pairs`, `pools/*`, `stats`, `tokens` | ✅ | - | - | Read-only, read by the DEX pages |
 
 ### Remaining Recommendations
 
-- Consider adding rate limiting to DEX API endpoints for DoS protection
+- Add rate limiting to the routes that still apply none: the DEX routes the DEX pages read (`/api/dex/config`, where `?refresh=true` reads the node again, `/api/dex/pairs`, `/api/dex/pools/[address]`, `/api/dex/stats`, `/api/dex/tokens`) and `GET /api/contract/[address]`. The GeckoTerminal, CoinMarketCap and DefiLlama feeds are limited since December 2026 (`tests/api/dex-rate-limits.test.ts` covers every route of the three)
 - Implement request logging for security monitoring
 - Regular dependency audits with `npm audit`
 
 ---
 
-Last Updated: January 2026
+Last Updated: December 2026

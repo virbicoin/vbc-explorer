@@ -10,11 +10,14 @@ import { getNetworkSlug } from '@/lib/config';
 import { tokenUsd } from '@/lib/dex/market';
 import { API_HEADERS, errorResponse, optionsResponse } from '@/lib/dex/geckoterminal';
 import { logger } from '@/lib/logger';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 export async function GET(request: Request) {
+  const limited = enforceRateLimit(request, 'api', { format: 'jsonapi' });
+  if (limited) return limited;
   try {
     const addressesParam = new URL(request.url).searchParams.get('addresses') || '';
     if (!addressesParam) return errorResponse(400, 'addresses parameter is required');

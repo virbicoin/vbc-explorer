@@ -58,10 +58,14 @@ export type RateLimitBucket = keyof typeof RATE_LIMITS;
 /** Share of the normal limit granted to requests without a trusted client IP. */
 export const UNKNOWN_IP_DIVISOR = 10;
 
-export type RateLimitResponseFormat = 'default' | 'v2' | 'etherscan';
+export type RateLimitResponseFormat = 'default' | 'v2' | 'etherscan' | 'jsonapi';
 
 export interface EnforceRateLimitOptions {
-  /** Body shape of the 429 response (`default`: `{ error, retryAfter }`, `v2`: `{ message }`, `etherscan`: `{ status: '0', message, result }`). */
+  /**
+   * Body shape of the 429 response (`default`: `{ error, retryAfter }`, `v2`: `{ message }`,
+   * `etherscan`: `{ status: '0', message, result }`, `jsonapi`: `{ errors: [{ status, title }] }`,
+   * the error shape of the GeckoTerminal routes).
+   */
   format?: RateLimitResponseFormat;
 }
 
@@ -118,6 +122,8 @@ function rateLimitBody(format: RateLimitResponseFormat, retryAfter: number) {
       return { message: 'Rate limit exceeded' };
     case 'etherscan':
       return { status: '0', message: 'Rate limit exceeded', result: null };
+    case 'jsonapi':
+      return { errors: [{ status: '429', title: 'Rate limit exceeded' }] };
     default:
       return { error: 'Rate limit exceeded', retryAfter };
   }

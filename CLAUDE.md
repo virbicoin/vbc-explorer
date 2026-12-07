@@ -317,6 +317,7 @@ const priceData = await getNativePrice();
 ### レート制限（`lib/security/rate-limits.ts`）
 - クライアント IP は `getClientIp()` が **信頼ヘッダ 1 本**（`TRUSTED_IP_HEADER`、既定 `X-Client-IP`。nginx が Cloudflare の `CF-Connecting-IP` から付け直す）だけから取る。`X-Forwarded-For` / `X-Real-IP` は読まない（クライアントが詐称できるため）。不正・欠落なら `unknown` バケット（上限 1/10）
 - バケットは `RATE_LIMITS` に集約（キーは `バケット名:ip`）: `api` 100/分、`verify` 5/分（コンパイル自体はワーカーキューが直列化するので mutex は持たない）、`interact` 30/分、`tokenMetadata`（`/api/tokens/[address]?tokenId=`）10/分、`write` 10/分（`POST /api/launchpad/register` と `POST /api/launchpad/sync`）、`launchpad` 30/分、`relay` 60/分。CSV export は従来の独自上限
+- **DEX の外部向け API（`/api/dex/geckoterminal/*`・`/api/dex/cmc/*`・`/api/dex/defillama/*` の 23 ルート）も `api` バケット**（2026-12-07。それまで制限がなかった）。GeckoTerminal の系統は `enforceRateLimit(request, 'api', { format: 'jsonapi' })` で、429 もその系統のエラーの形（`{ errors: [{ status: '429', title }] }`）で返す。CMC と DefiLlama は既定の形。`tests/api/dex-rate-limits.test.ts` がこの 3 系統のルートをディスクから探して全部確かめるので、ルートを足して制限を入れ忘れるとテストが落ちる。DEX の画面が読む `/api/dex/config`・`pairs`・`pools/[address]`・`stats`・`tokens` と `GET /api/contract/[address]` にはまだ制限がない（SECURITY.md の Remaining Recommendations）
 - 各 route.ts の先頭で `enforceRateLimit(request, 'api')` か `withRateLimit('verify', handler)` を呼ぶ。超過は 429 + `Retry-After`、`logger.warn` で記録。同一 IP が 1 分に 20 回 429 になると警告 1 行（crowdsec の種）。`proxy.ts`（Edge）には Map ベースの制限を置かない
 - nginx 側の設定例は `docs/nginx-explorer.conf.example`
 

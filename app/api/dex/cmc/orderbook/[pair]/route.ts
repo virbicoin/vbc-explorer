@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { formatUnits } from 'viem';
 import { callContract } from '@/lib/web3/provider';
 import { loadConfig } from '@/lib/config';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 interface LpToken {
   address: string;
@@ -54,6 +55,8 @@ function calculatePriceImpact(
 }
 
 export async function GET(request: Request, { params }: { params: Promise<{ pair: string }> }) {
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
   try {
     const { pair } = await params;
     const [base, quote] = pair.toUpperCase().split('_');

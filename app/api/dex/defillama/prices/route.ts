@@ -4,6 +4,7 @@ import { ADDRESSES } from '@/lib/dex/priceUtils';
 import { marketSnapshot, tokenUsd } from '@/lib/dex/market';
 import type { TokenInfo } from '@/lib/dex/cache-service';
 import { logger } from '@/lib/logger';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 /**
  * DefiLlama Prices API (like DefiLlama's `GET /prices/current/{coins}`): the USD price of the
@@ -27,7 +28,9 @@ interface TokenPrice {
   confidence: number;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
   try {
     const config = loadConfig();
     const chain = getNetworkName().toLowerCase();

@@ -6,11 +6,14 @@ import { getCachedTokenInfo } from '@/lib/dex/cache-service';
 import { marketSnapshot } from '@/lib/dex/market';
 import { API_HEADERS, errorResponse, geckoToken, optionsResponse } from '@/lib/dex/geckoterminal';
 import { logger } from '@/lib/logger';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 export async function GET(request: Request, { params }: { params: Promise<{ address: string }> }) {
+  const limited = enforceRateLimit(request, 'api', { format: 'jsonapi' });
+  if (limited) return limited;
   try {
     const { address } = await params;
     if (!isAddress(address)) return errorResponse(400, 'Invalid token address');

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
 import { displayName, displaySymbol, listedPools, poolWindows } from '@/lib/dex/market';
 import { logger } from '@/lib/logger';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,7 +17,9 @@ const cmcPools = () =>
     )
   );
 
-export async function GET() {
+export async function GET(request: Request) {
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
   const headers = {
     'Content-Type': 'application/json',
     'Access-Control-Allow-Origin': '*',

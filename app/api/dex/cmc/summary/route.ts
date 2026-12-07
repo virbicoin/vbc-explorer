@@ -8,6 +8,7 @@ import {
   type MarketPool,
 } from '@/lib/dex/market';
 import { logger } from '@/lib/logger';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -66,7 +67,9 @@ async function summaryOf(pool: MarketPool): Promise<PairSummary | null> {
   };
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
   try {
     if (summaryCache && Date.now() - summaryCache.timestamp < CACHE_DURATION) {
       return NextResponse.json(summaryCache.data, { headers: HEADERS });

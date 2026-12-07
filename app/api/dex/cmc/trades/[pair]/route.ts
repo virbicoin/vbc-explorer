@@ -3,6 +3,7 @@ import { loadConfig } from '@/lib/config';
 import { formatUnits } from 'viem';
 import { boughtToken0, displaySymbol, listedPools, poolTrades } from '@/lib/dex/market';
 import { logger } from '@/lib/logger';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -32,6 +33,8 @@ const cmcPools = () =>
 const larger = (a: bigint, b: bigint) => (a > b ? a : b);
 
 export async function GET(request: Request, { params }: { params: Promise<{ pair: string }> }) {
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
   try {
     const { pair } = await params;
     const [base, quote] = pair.toUpperCase().split('_');

@@ -890,14 +890,14 @@ Limits are keyed on the **client IP taken from one trusted header only** (`TRUST
 
 | Bucket | Limit | Routes |
 |--------|-------|--------|
-| `api` | 100/min | every read API |
+| `api` | 100/min | the read APIs, including the GeckoTerminal / CoinMarketCap / DefiLlama feeds under `/api/dex/` (the few routes without a limit are listed in [SECURITY.md](SECURITY.md)) |
 | `verify` | 5/min | `/api/compile`, `/api/contract/verify`, v2 verification, Etherscan `verifysourcecode` (compiles queue in the solc worker, see below) |
 | `write` | 10/min | `POST /api/launchpad/register`, `POST /api/launchpad/sync` (chain-authenticated writes) |
 | `interact` | 30/min | `/api/contract/interact` |
 | `tokenMetadata` | 10/min | `/api/tokens/[address]?tokenId=` (reads tokenURI, fetches metadata) |
 | `launchpad` / `relay` | 30 / 60 per min | Launchpad reads, `/api/web3relay` |
 
-Exceeding a limit returns `429` with `Retry-After`; every denial is logged and 20 denials from one IP within a minute produce one warning line (a seed for a crowdsec scenario). See [docs/nginx-explorer.conf.example](docs/nginx-explorer.conf.example) for the nginx side (header rewrite, optional `real_ip`, `limit_req` as a second line of defence).
+Exceeding a limit returns `429` with `Retry-After`, in the error shape of the API family that was asked (`{ error, retryAfter }` by default, `{ message }` for the Blockscout v2 routes, the Etherscan envelope for `/api?module=...`, GeckoTerminal's `{ errors: [{ status, title }] }` under `/api/dex/geckoterminal`); every denial is logged and 20 denials from one IP within a minute produce one warning line (a seed for a crowdsec scenario). See [docs/nginx-explorer.conf.example](docs/nginx-explorer.conf.example) for the nginx side (header rewrite, optional `real_ip`, `limit_req` as a second line of defence).
 
 Links do not prefetch. Next.js fetches every link that scrolls into view by default; the home page and the lists hold 60-210 links, so one page view sent up to 130 requests for other pages within two seconds, and an intrusion-prevention system in front of the explorer (crowdsec's `http-crawl-non_statics` bans an address after 40 different pages in a burst) locked ordinary visitors out. Every link therefore goes through `components/Link.tsx`, which sets `prefetch={false}`: a page view sends only the page and its own API calls, and navigation stays client-side.
 

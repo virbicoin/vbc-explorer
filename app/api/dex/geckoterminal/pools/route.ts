@@ -2,6 +2,7 @@
 import { NextResponse } from 'next/server';
 import { API_HEADERS, errorResponse, geckoPools, optionsResponse } from '@/lib/dex/geckoterminal';
 import { logger } from '@/lib/logger';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -9,7 +10,9 @@ export const revalidate = 0;
 let responseCache: { data: unknown[]; at: number } | null = null;
 const RESPONSE_CACHE_MS = 60_000;
 
-export async function GET() {
+export async function GET(request: Request) {
+  const limited = enforceRateLimit(request, 'api', { format: 'jsonapi' });
+  if (limited) return limited;
   try {
     if (responseCache && Date.now() - responseCache.at < RESPONSE_CACHE_MS) {
       return NextResponse.json({ data: responseCache.data }, { headers: API_HEADERS });
