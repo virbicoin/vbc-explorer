@@ -45,11 +45,14 @@ import {
 } from '../lib/sync/erc1155';
 import { resolveSyncSettings } from '../lib/sync/reorg';
 import {
+  DEPOSIT_TOPIC,
   TRANSFER_TOPIC,
+  WITHDRAWAL_TOPIC,
   erc20TransferFromLog,
   legacyNftTransferFilter,
   nftTransferFromLog,
   storeErc20Transfers,
+  wrappedCoinTransferLog,
   type Erc20TransferDoc,
   type NftTransferDoc,
   type TransferLog,
@@ -57,6 +60,8 @@ import {
 import { callContract, getClient, nodeGaveNoAnswer, nodeIsAway } from '../lib/web3/provider';
 
 const MINUTE = 60_000;
+/** A contract that refused totalSupply() is asked again after this long (storeSupply()). */
+const SUPPLY_RETRY_MS = 24 * 60 * MINUTE;
 /** Stored blocks per query when looking for contract creations. */
 const CREATION_SCAN_RANGE = 100_000;
 const LP_TOKEN_TYPES = ['LP', 'SLP', 'SLP-V2', 'UNI-V2', 'CAKE-LP'];
@@ -125,9 +130,16 @@ async function confirmedStoredHead(): Promise<number> {
 type TransferDoc = Erc20TransferDoc | NftTransferDoc;
 
 /**
+ * The DEX's wrapped native coin (config.json, else read from the chain), whose deposits and
+ * withdrawals are its mints and burns (wrappedCoinTransferLog()).
+ */
+const wrappedCoin = () => loadConfig().dex?.wrappedNative?.address?.toLowerCase();
+
+/**
  * The Transfer events of a token in the blocks from..to (one eth_getLogs call), with the time of
- * their stored block. Null when they could not be read or a block is not stored yet: the caller
- * keeps its marker and tries again in the next round.
+ * their stored block; for the wrapped coin also its deposits and withdrawals, as mints and burns.
+ * Null when they could not be read or a block is not stored yet: the caller keeps its marker and
+ * tries again in the next round.
  */
 async function readTransfers(
   address: string,
@@ -135,6 +147,7 @@ async function readTransfers(
   fromBlock: number,
   toBlock: number
 ): Promise<TransferDoc[] | null> {
+  const wrapped = kind === 'fungible' && address === wrappedCoin();
   try {
     const logs = await retried(
       () =>
@@ -143,7 +156,9 @@ async function readTransfers(
           params: [
             {
               address,
-              topics: [TRANSFER_TOPIC],
+              topics: [
+                wrapped ? [TRANSFER_TOPIC, DEPOSIT_TOPIC, WITHDRAWAL_TOPIC] : TRANSFER_TOPIC,
+              ],
               fromBlock: numberToHex(fromBlock),
               toBlock: numberToHex(toBlock),
             },
@@ -162,7 +177,7 @@ async function readTransfers(
     return (
       logs
         // null: not a transfer of this kind (fewer than three topics)
-        .map((log) => fromLog(log, address, time(log)))
+        .map((log) => fromLog(wrapped ? wrappedCoinTransferLog(log) : log, address, time(log)))
         .filter((transfer) => transfer !== null)
     );
   } catch (error) {
@@ -192,6 +207,13 @@ async function updateToken(tokenAddress: string, kind: Kind, toBlock: number): P
       if (await collection.findOne(legacyNftTransferFilter(address), { projection: { _id: 1 } })) {
         fromBlock = 0;
       }
+    }
+    // A wrapped coin's balances come from its deposits only. With none of its mints stored, its
+    // deposits and withdrawals were not read (the job read Transfer events only until 2026-12-10):
+    // the whole history is read once more
+    if (kind === 'fungible' && fromBlock > 0 && address === wrappedCoin()) {
+      const mint = { tokenAddress: address, from: ZERO_ADDR };
+      if (!(await collection.findOne(mint, { projection: { _id: 1 } }))) fromBlock = 0;
     }
     if (fromBlock > toBlock && reorged === 0) return;
     const transfers = await readTransfers(address, kind, fromBlock, toBlock);
@@ -231,14 +253,27 @@ async function updateToken(tokenAddress: string, kind: Kind, toBlock: number): P
 /**
  * The supply of a fungible token is what its contract answers: Transfer events alone miss a
  * wrapped coin's deposits and withdrawals, and the liquidity a pair locks at the zero address.
- * When the call fails, the sum recomputeHolders() stored stays.
+ * When the call fails, the sum recomputeHolders() stored stays. A contract that refused the call
+ * (the node answered: a revert, an opcode the chain does not have yet, no code) is asked again a
+ * day later (`supplyRefusedAt`), not every round: its answer does not change from one block to
+ * the next, and each refusal is a warning in the node's log.
  */
 async function storeSupply(address: string): Promise<void> {
-  const supply = await read(address, 'totalSupply').then(String, () => null);
-  if (supply === null) return;
+  const refusedSince = new Date(Date.now() - SUPPLY_RETRY_MS);
+  if (await Token.exists({ address, supplyRefusedAt: { $gt: refusedSince } })) return;
+  let supply: string;
+  try {
+    supply = String(await read(address, 'totalSupply'));
+  } catch (error) {
+    // a node that is away was not asked: the next round asks
+    if (!(await nodeIsAway(error))) {
+      await Token.updateOne({ address }, { $set: { supplyRefusedAt: new Date() } });
+    }
+    return;
+  }
   await Token.updateOne(
-    { address, supply: { $ne: supply } },
-    { $set: { supply, totalSupply: supply, updatedAt: new Date() } }
+    { address, $or: [{ supply: { $ne: supply } }, { supplyRefusedAt: { $ne: null } }] },
+    { $set: { supply, totalSupply: supply, updatedAt: new Date() }, $unset: { supplyRefusedAt: 1 } }
   );
 }
 

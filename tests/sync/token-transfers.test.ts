@@ -8,7 +8,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
+  DEPOSIT_TOPIC,
   TRANSFER_TOPIC,
+  WITHDRAWAL_TOPIC,
   compareNftTokenIds,
   erc20TransferFromLog,
   erc20TransferUpserts,
@@ -17,6 +19,7 @@ import {
   nftTransferFromLog,
   parseNftTokenId,
   storeErc20Transfers,
+  wrappedCoinTransferLog,
   type Erc20TransferDoc,
   type TransferCollection,
 } from '@/lib/sync/token-transfers';
@@ -104,6 +107,37 @@ describe('erc20TransferFromLog', () => {
     expect(erc20TransferFromLog({ ...log, topics: [TRANSFER_TOPIC] }, TOKEN, 1)).toBeNull();
     expect(erc20TransferFromLog({ ...log, logIndex: undefined }, TOKEN, 1)).toBeNull();
     expect(erc20TransferFromLog({ ...log, transactionHash: undefined }, TOKEN, 1)).toBeNull();
+  });
+});
+
+describe('wrappedCoinTransferLog', () => {
+  const coinLog = (event: string) => ({
+    topics: [event, topic(USER)],
+    data: '0x01f4',
+    blockNumber: 100n,
+    transactionHash: SWAP,
+    logIndex: 3n,
+  });
+  const read = (log: ReturnType<typeof coinLog>) =>
+    erc20TransferFromLog(wrappedCoinTransferLog(log), TOKEN, 1_760_000_000n);
+
+  it('reads a deposit as a mint and a withdrawal as a burn', () => {
+    expect(read(coinLog(DEPOSIT_TOPIC))).toEqual(transfer(SWAP, 3, ZERO, USER, '500'));
+    expect(read(coinLog(WITHDRAWAL_TOPIC.toUpperCase().replace('0X', '0x')))).toEqual(
+      transfer(SWAP, 3, USER, ZERO, '500')
+    );
+  });
+
+  it('leaves a Transfer event and a log of another shape as they are', () => {
+    const plain = {
+      ...coinLog(TRANSFER_TOPIC),
+      topics: [TRANSFER_TOPIC, topic(USER), topic(PAIR)],
+    };
+    expect(wrappedCoinTransferLog(plain)).toBe(plain);
+    // Deposit(address,uint256) without an indexed account: no recipient to read
+    const unindexed = { ...coinLog(DEPOSIT_TOPIC), topics: [DEPOSIT_TOPIC] };
+    expect(wrappedCoinTransferLog(unindexed)).toBe(unindexed);
+    expect(read(unindexed)).toBeNull();
   });
 });
 

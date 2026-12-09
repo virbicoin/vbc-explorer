@@ -16,8 +16,9 @@ import {
   TokenTransfer,
   Transaction,
 } from '@/models/index';
-import { TRANSFER_TOPIC } from '@/lib/sync/token-transfers';
+import { DEPOSIT_TOPIC, TRANSFER_TOPIC, WITHDRAWAL_TOPIC } from '@/lib/sync/token-transfers';
 import { replaceBlock } from '@/lib/sync/reorg';
+import { callContract } from '@/lib/web3/provider';
 import { main } from '@/tools/tokens';
 import { FakeNode, block as canonicalBlock } from '../sync/helpers';
 
@@ -69,31 +70,47 @@ vi.mock('@/lib/web3/provider', async (original) => ({
       params,
     }: {
       method: string;
-      params: Array<Record<string, string>>;
+      params: Array<{
+        address: string;
+        fromBlock: string;
+        toBlock: string;
+        topics?: Array<string | string[]>;
+      }>;
     }) => {
       if (method !== 'eth_getLogs') throw new Error(`unexpected ${method}`);
-      const [{ address, fromBlock, toBlock }] = params;
+      const [{ address, fromBlock, toBlock, topics }] = params;
       asked.push({ address, from: Number(fromBlock), to: Number(toBlock) });
+      // the first topic filters by event, one of several when it is a list
+      const events = topics?.[0] === undefined ? null : [topics[0]].flat();
       return logs.filter(
         (log) =>
           log.address === address &&
           Number(log.blockNumber) >= Number(fromBlock) &&
-          Number(log.blockNumber) <= Number(toBlock)
+          Number(log.blockNumber) <= Number(toBlock) &&
+          (!events || events.includes((log.topics as string[])[0]))
       );
     },
   }),
 }));
 
 // a plain block explorer (no DEX, no Launchpad) with two confirmations, whatever config.json says;
-// one test gives it a DEX factory. main() first loads the DEX settings from the chain through a
-// CommonJS require this test runner cannot follow, so its first look at the features sees no DEX
-const dex = vi.hoisted(() => ({ factory: '', looks: 0 }));
+// one test gives it a DEX factory, others a wrapped coin. main() first loads the DEX settings from
+// the chain through a CommonJS require this test runner cannot follow, so its first look at the
+// features sees no DEX
+const dex = vi.hoisted(() => ({ factory: '', looks: 0, wrapped: '' }));
 vi.mock('@/lib/config', async (original) => {
   const actual = await original<typeof import('@/lib/config')>();
   const base = { ...actual.readConfig(), quiet: true, sync: { confirmations: 2 } };
   const config = () => ({
     ...base,
-    dex: dex.factory ? { enabled: true, factory: dex.factory } : undefined,
+    dex:
+      dex.factory || dex.wrapped
+        ? {
+            enabled: true,
+            ...(dex.factory ? { factory: dex.factory } : {}),
+            ...(dex.wrapped ? { wrappedNative: { address: dex.wrapped } } : {}),
+          }
+        : undefined,
   });
   return {
     ...actual,
@@ -187,6 +204,7 @@ beforeEach(async () => {
   logs = [];
   asked = [];
   node.away = false;
+  dex.wrapped = '';
   vi.spyOn(console, 'log').mockImplementation(() => {});
 
   await storeBlocks(40);
@@ -423,6 +441,49 @@ describe('npm run tokens -- --once', () => {
     expect((await tokenAt(COIN))?.supply).toBe('1000000');
   });
 
+  it('asks a contract that refused totalSupply() again a day later, not every round', async () => {
+    const supplyCalls = () =>
+      vi
+        .mocked(callContract)
+        .mock.calls.filter(([, address, fn]) => address === COIN && fn === 'totalSupply').length;
+    await run('--once');
+    expect(await tokenAt(COIN)).toMatchObject({ supply: '1000000' });
+    expect((await tokenAt(COIN))?.supplyRefusedAt).toBeUndefined();
+
+    // the contract refuses, as one built for an EVM the chain gets at a later fork (SELFBALANCE)
+    chain.delete(`${COIN}.totalSupply`);
+    await storeBlocks(41);
+    await run('--once');
+    const refusedAt = (await tokenAt(COIN))?.supplyRefusedAt;
+    expect(refusedAt).toBeInstanceOf(Date);
+
+    // within the day it is not asked, and the holders' sum stays
+    chain.set(`${COIN}.totalSupply`, 1_500_000n);
+    vi.mocked(callContract).mockClear();
+    await storeBlocks(42);
+    await run('--once');
+    expect(supplyCalls()).toBe(0);
+    expect(await tokenAt(COIN)).toMatchObject({ supply: '1000000', supplyRefusedAt: refusedAt });
+
+    // a day later it is asked again, and its answer ends the wait
+    await Token.collection.updateOne(
+      { address: COIN },
+      { $set: { supplyRefusedAt: new Date(Date.now() - 25 * 60 * 60_000) } }
+    );
+    await storeBlocks(43);
+    await run('--once');
+    expect(supplyCalls()).toBe(1);
+    expect(await tokenAt(COIN)).toMatchObject({ supply: '1500000', totalSupply: '1500000' });
+    expect((await tokenAt(COIN))?.supplyRefusedAt).toBeUndefined();
+
+    // a node that is away refused nothing: the next round asks
+    node.away = true;
+    await storeBlocks(44);
+    await run('--once');
+    expect(supplyCalls()).toBe(2);
+    expect((await tokenAt(COIN))?.supplyRefusedAt).toBeUndefined();
+  });
+
   it('keeps the row of the dead address but does not count it as a holder', async () => {
     logs.push(transferLog(COIN, 17, 20, ALICE, DEAD, 9), nftLog(27, 21, ALICE, DEAD, 2));
     await run('--once');
@@ -622,6 +683,100 @@ describe('pairs of the DEX factory', () => {
       supply: '1022',
     });
     expect(second).toEqual(first);
+  });
+});
+
+describe('the wrapped coin of the DEX', () => {
+  const APPROVAL_TOPIC = '0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925';
+  // deposit() and withdraw() of a contract built like WETH9: Deposit(dst, wad), Withdrawal(src, wad)
+  const coinLog = (event: string, n: number, block: number, account: string, value: number) => ({
+    address: WRAPPED,
+    topics: [event, topic(account)],
+    data: uint(value),
+    blockNumber: `0x${block.toString(16)}`,
+    transactionHash: txHash(n),
+    logIndex: '0x0',
+  });
+
+  beforeEach(async () => {
+    dex.wrapped = WRAPPED;
+    // a VRC-20 token like any other; its totalSupply() fails (SELFBALANCE before the fork)
+    await Token.collection.insertOne({
+      address: WRAPPED,
+      type: 'VRC-20',
+      name: 'Wrapped Coin',
+      symbol: 'WCOIN',
+      decimals: 18,
+      holders: 0,
+      supply: '0',
+    });
+    logs.push(
+      coinLog(DEPOSIT_TOPIC, 31, 11, ALICE, 100),
+      coinLog(DEPOSIT_TOPIC, 32, 12, BOB, 50),
+      transferLog(WRAPPED, 33, 13, ALICE, BOB, 30),
+      coinLog(WITHDRAWAL_TOPIC, 34, 14, ALICE, 20),
+      coinLog(WITHDRAWAL_TOPIC, 35, 15, BOB, 80),
+      // an approval moves nothing
+      {
+        ...transferLog(WRAPPED, 36, 16, ALICE, ROUTER, 1_000),
+        topics: [APPROVAL_TOPIC, topic(ALICE), topic(ROUTER)],
+      },
+      // another token's event of the same shape is no deposit of the wrapped coin
+      { ...coinLog(DEPOSIT_TOPIC, 37, 17, ALICE, 5), address: COIN }
+    );
+  });
+
+  it('stores its deposits as mints and its withdrawals as burns: holders and supply are what it holds', async () => {
+    await run('--once');
+    const stored = await TokenTransfer.collection
+      .find(
+        { tokenAddress: WRAPPED },
+        { projection: { _id: 0, blockNumber: 1, from: 1, to: 1, value: 1 } }
+      )
+      .sort({ blockNumber: 1 })
+      .toArray();
+    expect(stored).toEqual([
+      { blockNumber: 11, from: ZERO, to: ALICE, value: '100' },
+      { blockNumber: 12, from: ZERO, to: BOB, value: '50' },
+      { blockNumber: 13, from: ALICE, to: BOB, value: '30' },
+      { blockNumber: 14, from: ALICE, to: ZERO, value: '20' },
+      { blockNumber: 15, from: BOB, to: ZERO, value: '80' },
+    ]);
+    // Alice keeps 100 − 30 − 20; Bob unwrapped all he had (50 + 30 − 80)
+    expect(await holdersOf(WRAPPED)).toEqual([
+      { holderAddress: ALICE, balance: '50', percentage: 100, rank: 1 },
+    ]);
+    expect(await tokenAt(WRAPPED)).toMatchObject({ holders: 1, supply: '50', totalSupply: '50' });
+    expect(await TokenTransfer.collection.countDocuments({ tokenAddress: COIN })).toBe(3);
+  });
+
+  it('reads its whole history once more when none of its mints is stored', async () => {
+    // what the job stored before it read deposits and withdrawals: the Transfer event only
+    await Token.collection.updateOne({ address: WRAPPED }, { $set: { transfersScannedTo: 37 } });
+    await TokenTransfer.collection.insertOne({
+      tokenAddress: WRAPPED,
+      transactionHash: txHash(33),
+      logIndex: 0,
+      blockNumber: 13,
+      from: ALICE,
+      to: BOB,
+      value: '30',
+      timestamp: new Date((GENESIS_TIME + 130) * 1000),
+    });
+    await run('--once');
+    expect(asked.filter((range) => range.address === WRAPPED)).toEqual([
+      { address: WRAPPED, from: 0, to: 37 },
+    ]);
+    expect(await TokenTransfer.collection.countDocuments({ tokenAddress: WRAPPED })).toBe(5);
+    expect(await tokenAt(WRAPPED)).toMatchObject({ holders: 1, supply: '50' });
+
+    // its mints are stored now: the next round reads on from the marker
+    asked = [];
+    await storeBlocks(41);
+    await run('--once');
+    expect(asked.filter((range) => range.address === WRAPPED)).toEqual([
+      { address: WRAPPED, from: 38, to: 38 },
+    ]);
   });
 });
 

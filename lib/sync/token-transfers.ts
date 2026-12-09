@@ -21,6 +21,29 @@ export interface TransferLog {
   logIndex?: unknown;
 }
 
+/**
+ * A wrapped coin (WETH9 and the contracts built like it) mints and burns without Transfer events:
+ * deposit() emits Deposit(address indexed dst, uint wad), withdraw() Withdrawal(address indexed
+ * src, uint wad). Read as transfers from and to the zero address, as Blockscout indexes them, its
+ * holders and supply add up to the coins the contract holds.
+ */
+export const DEPOSIT_TOPIC = '0xe1fffcc4923d04b559f4d29a8bfc6cda04eb5b0d3c460751c2402c5c5cc9109c';
+export const WITHDRAWAL_TOPIC =
+  '0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65';
+const ZERO_TOPIC = `0x${'0'.repeat(64)}`;
+
+/** A wrapped coin's Deposit as the Transfer of a mint, its Withdrawal as that of a burn. */
+export function wrappedCoinTransferLog<T extends TransferLog>(log: T): T {
+  const topics = log.topics ?? [];
+  // the indexed account is the second topic; a log of another shape is no deposit or withdrawal
+  if (topics.length !== 2) return log;
+  const event = String(topics[0]).toLowerCase();
+  if (event === DEPOSIT_TOPIC) return { ...log, topics: [TRANSFER_TOPIC, ZERO_TOPIC, topics[1]] };
+  if (event === WITHDRAWAL_TOPIC)
+    return { ...log, topics: [TRANSFER_TOPIC, topics[1], ZERO_TOPIC] };
+  return log;
+}
+
 export interface Erc20TransferDoc {
   tokenAddress: string;
   transactionHash: string;

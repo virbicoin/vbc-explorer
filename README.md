@@ -695,7 +695,7 @@ Stores comprehensive token information (managed via tools/tokens.ts):
 - `name`: Token name (e.g., "My Token")
 - `symbol`: Token symbol (e.g., "MTK")
 - `decimals`: Token decimals (typically 18 for ERC-20)
-- `totalSupply`: Total token supply (BigInt as string)
+- `totalSupply`: Total token supply (BigInt as string): the contract's `totalSupply()`, else the sum of what the holders have. A contract that refuses the call (a revert, an opcode the chain does not have yet) is asked again a day later (`supplyRefusedAt`), not every round
 - `type`: Token standard ('ERC-20' | 'ERC-721' | 'ERC-1155')
 - `verified`: Contract verification status
 - `metadata`: Additional token metadata (JSON object)
@@ -703,6 +703,8 @@ Stores comprehensive token information (managed via tools/tokens.ts):
 - `transfers`: Total number of transfers
 - `createdAt`: Token creation timestamp
 - `updatedAt`: Last metadata update timestamp
+
+The DEX's wrapped native coin (`dex.wrappedNative`, built like WETH9) mints with `Deposit` and burns with `Withdrawal` events, not with `Transfer`. The token job stores those events as transfers from and to the zero address, as Blockscout does for WETH, so the coin's holders and supply match the contract.
 
 ### Contract
 Stores verified contract information (via contract verification API):

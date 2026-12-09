@@ -148,6 +148,8 @@ export interface IToken extends Document {
   transfersScannedTo?: number;
   /** Reorganisations that removed transfers of the token since its holders were computed. */
   reorgedTransfers?: number;
+  /** When the contract last refused totalSupply(); tools/tokens.ts asks again a day later. */
+  supplyRefusedAt?: Date;
 }
 
 /** Token balance per holder (collection `tokenholders`). */
@@ -409,6 +411,9 @@ const TokenSchema = new Schema(
     // Bumped by replaceBlock() when a reorganisation removes transfers of the token; the jobs
     // that own its holders (tools/tokens.ts, lib/sync/erc1155.ts) compute them again and set 0
     reorgedTransfers: Number,
+    // When the contract last refused totalSupply() (a revert, an opcode the chain does not have
+    // yet); tools/tokens.ts asks again a day later and keeps the holders' sum meanwhile
+    supplyRefusedAt: Date,
   },
   { collection: 'tokens' }
 );
