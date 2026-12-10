@@ -252,6 +252,20 @@ export interface TracesConfig {
   concurrency?: number;
 }
 
+/** Lookups on a Sourcify server (lib/sourcify.ts); off without `url`. */
+export interface SourcifyConfig {
+  /**
+   * Base URL of the Sourcify server, e.g. `https://sourcify.dev/server`. Empty (the default): the
+   * explorer never asks Sourcify.
+   */
+  url?: string;
+  /**
+   * Base URL of that server's repository pages, e.g. `https://repo.sourcify.dev`: a contract's page
+   * is `<repoUrl>/<chainId>/<address>`. Empty: the API's `sourcify_repo_url` stays null.
+   */
+  repoUrl?: string;
+}
+
 export interface ImagesConfig {
   /** Gateway used to rewrite `ipfs://` URIs before fetching (default https://ipfs.io/ipfs/). */
   ipfsGateway?: string;
@@ -330,6 +344,7 @@ export interface AppConfig {
   sync?: SyncConfig;
   compiler?: CompilerConfig;
   traces?: TracesConfig;
+  sourcify?: SourcifyConfig;
   /** Icons (and colours) of tokens: see configuredTokenIcon() for the keys */
   tokenIcons?: Record<string, { icon?: string; color?: string }>;
   /** What the token list leaves out (`tokens` / `lpPairs`: addresses, `symbols`: any letter case) */
@@ -576,6 +591,18 @@ export const getTraceSourceUrl = (
   if (fromEnv) return fromEnv;
   const url = readConfig().traces?.url;
   return typeof url === 'string' && url.trim() ? url.trim() : null;
+};
+
+/**
+ * The Sourcify server contracts are looked up on (lib/sourcify.ts) and the base of its repository
+ * pages; null when `sourcify.url` is not set, and then no lookup is made.
+ */
+export const getSourcifyConfig = (): { url: string; repoUrl: string | null } | null => {
+  const sourcify = readConfig().sourcify;
+  const url = typeof sourcify?.url === 'string' ? sourcify.url.trim() : '';
+  if (!url) return null;
+  const repoUrl = typeof sourcify?.repoUrl === 'string' ? sourcify.repoUrl.trim() : '';
+  return { url, repoUrl: repoUrl || null };
 };
 
 /**

@@ -768,7 +768,11 @@ describe('the wrapped coin of the DEX', () => {
       { address: WRAPPED, from: 0, to: 37 },
     ]);
     expect(await TokenTransfer.collection.countDocuments({ tokenAddress: WRAPPED })).toBe(5);
-    expect(await tokenAt(WRAPPED)).toMatchObject({ holders: 1, supply: '50' });
+    expect(await tokenAt(WRAPPED)).toMatchObject({
+      holders: 1,
+      supply: '50',
+      wrappedDepositsScanned: true,
+    });
 
     // its mints are stored now: the next round reads on from the marker
     asked = [];
@@ -777,6 +781,55 @@ describe('the wrapped coin of the DEX', () => {
     expect(asked.filter((range) => range.address === WRAPPED)).toEqual([
       { address: WRAPPED, from: 38, to: 38 },
     ]);
+  });
+
+  describe('that nobody has wrapped a coin into yet', () => {
+    // no deposit: no mint is stored however often its history is read
+    beforeEach(() => {
+      logs = logs.filter((log) => log.address !== WRAPPED);
+    });
+    const wrappedRanges = () => asked.filter((range) => range.address === WRAPPED);
+
+    it('reads its history from block 0 in the first round only', async () => {
+      await run('--once');
+      expect(wrappedRanges()).toEqual([{ address: WRAPPED, from: 0, to: 37 }]);
+      expect(await tokenAt(WRAPPED)).toMatchObject({
+        transfersScannedTo: 37,
+        wrappedDepositsScanned: true,
+      });
+
+      // the next round reads on from the marker (it read from block 0 in every round)
+      asked = [];
+      await storeBlocks(41);
+      await run('--once');
+      expect(wrappedRanges()).toEqual([{ address: WRAPPED, from: 38, to: 38 }]);
+
+      // a first deposit is read like any other event
+      logs.push(coinLog(DEPOSIT_TOPIC, 38, 39, ALICE, 7));
+      asked = [];
+      await storeBlocks(42);
+      await run('--once');
+      expect(wrappedRanges()).toEqual([{ address: WRAPPED, from: 39, to: 39 }]);
+      expect(await holdersOf(WRAPPED)).toEqual([
+        { holderAddress: ALICE, balance: '7', percentage: 100, rank: 1 },
+      ]);
+    });
+
+    it('reads the whole history of a record stored before deposits were read once more, and only once', async () => {
+      // the marker of the job that read Transfer events only, and no flag
+      await Token.collection.updateOne({ address: WRAPPED }, { $set: { transfersScannedTo: 37 } });
+      await run('--once');
+      expect(wrappedRanges()).toEqual([{ address: WRAPPED, from: 0, to: 37 }]);
+      expect(await tokenAt(WRAPPED)).toMatchObject({
+        transfersScannedTo: 37,
+        wrappedDepositsScanned: true,
+      });
+
+      asked = [];
+      await storeBlocks(41);
+      await run('--once');
+      expect(wrappedRanges()).toEqual([{ address: WRAPPED, from: 38, to: 38 }]);
+    });
   });
 });
 

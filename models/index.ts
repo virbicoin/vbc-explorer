@@ -150,6 +150,11 @@ export interface IToken extends Document {
   reorgedTransfers?: number;
   /** When the contract last refused totalSupply(); tools/tokens.ts asks again a day later. */
   supplyRefusedAt?: Date;
+  /**
+   * True once tools/tokens.ts has read the DEX's wrapped coin with its deposits and withdrawals
+   * up to `transfersScannedTo`: its whole history is not read again when no mint is stored.
+   */
+  wrappedDepositsScanned?: boolean;
 }
 
 /** Token balance per holder (collection `tokenholders`). */
@@ -414,6 +419,10 @@ const TokenSchema = new Schema(
     // When the contract last refused totalSupply() (a revert, an opcode the chain does not have
     // yet); tools/tokens.ts asks again a day later and keeps the holders' sum meanwhile
     supplyRefusedAt: Date,
+    // Set by tools/tokens.ts once it has read the DEX's wrapped coin with its deposits and
+    // withdrawals up to transfersScannedTo: a coin with no deposit yet is then read on from the
+    // marker, not from block 0 every round
+    wrappedDepositsScanned: Boolean,
   },
   { collection: 'tokens' }
 );

@@ -706,6 +706,8 @@ Stores comprehensive token information (managed via tools/tokens.ts):
 
 The DEX's wrapped native coin (`dex.wrappedNative`, built like WETH9) mints with `Deposit` and burns with `Withdrawal` events, not with `Transfer`. The token job stores those events as transfers from and to the zero address, as Blockscout does for WETH, so the coin's holders and supply match the contract.
 
+A database written before the job read those events (none of the coin's mints is stored) has the coin's whole history read once more. `wrappedDepositsScanned` on the token records that its deposits and withdrawals have been read, so a coin that nobody has wrapped into yet is read on from its marker, not from block 0 in every round.
+
 ### Contract
 Stores verified contract information (via contract verification API):
 - `address`: Contract address (unique identifier)

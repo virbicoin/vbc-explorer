@@ -32,6 +32,8 @@ import {
   ScanProgress,
   Token,
   Transaction,
+  type IToken,
+  type Plain,
 } from '../models/index';
 import { loadConfig, getFeatures } from '../lib/config';
 import { ERC_CODES, ERC721_INTERFACE_ID } from '../lib/contract/erc';
@@ -137,17 +139,17 @@ const wrappedCoin = () => loadConfig().dex?.wrappedNative?.address?.toLowerCase(
 
 /**
  * The Transfer events of a token in the blocks from..to (one eth_getLogs call), with the time of
- * their stored block; for the wrapped coin also its deposits and withdrawals, as mints and burns.
- * Null when they could not be read or a block is not stored yet: the caller keeps its marker and
- * tries again in the next round.
+ * their stored block; for the wrapped coin (`wrapped`) also its deposits and withdrawals, as mints
+ * and burns. Null when they could not be read or a block is not stored yet: the caller keeps its
+ * marker and tries again in the next round.
  */
 async function readTransfers(
   address: string,
   kind: Kind,
   fromBlock: number,
-  toBlock: number
+  toBlock: number,
+  wrapped: boolean
 ): Promise<TransferDoc[] | null> {
-  const wrapped = kind === 'fungible' && address === wrappedCoin();
   try {
     const logs = await retried(
       () =>
@@ -195,10 +197,14 @@ async function updateToken(tokenAddress: string, kind: Kind, toBlock: number): P
   const address = tokenAddress.toLowerCase();
   try {
     const token = (await Token.findOne({ address })
-      .select('transfersScannedTo reorgedTransfers')
-      .lean()) as { transfersScannedTo?: number; reorgedTransfers?: number } | null;
+      .select('transfersScannedTo reorgedTransfers wrappedDepositsScanned')
+      .lean()) as Pick<
+      Plain<IToken>,
+      'transfersScannedTo' | 'reorgedTransfers' | 'wrappedDepositsScanned'
+    > | null;
     const marker = token?.transfersScannedTo;
     const reorged = token?.reorgedTransfers ?? 0;
+    const wrapped = kind === 'fungible' && address === wrappedCoin();
     const collection = requireDb().collection('tokentransfers');
     let fromBlock = (marker ?? -1) + 1;
     // VRC-721 transfers stored before the log index was kept (two transfers of an id to the same
@@ -210,13 +216,15 @@ async function updateToken(tokenAddress: string, kind: Kind, toBlock: number): P
     }
     // A wrapped coin's balances come from its deposits only. With none of its mints stored, its
     // deposits and withdrawals were not read (the job read Transfer events only until 2026-12-10):
-    // the whole history is read once more
-    if (kind === 'fungible' && fromBlock > 0 && address === wrappedCoin()) {
+    // the whole history is read once more. Only once: a round that reads them sets
+    // `wrappedDepositsScanned`, so a coin that nobody has wrapped yet (no mint to find) is read on
+    // from its marker, not from block 0 every round
+    if (wrapped && fromBlock > 0 && !token?.wrappedDepositsScanned) {
       const mint = { tokenAddress: address, from: ZERO_ADDR };
       if (!(await collection.findOne(mint, { projection: { _id: 1 } }))) fromBlock = 0;
     }
     if (fromBlock > toBlock && reorged === 0) return;
-    const transfers = await readTransfers(address, kind, fromBlock, toBlock);
+    const transfers = await readTransfers(address, kind, fromBlock, toBlock, wrapped);
     if (!transfers) {
       console.warn(`⚠️ Transfers of ${LABEL[kind]} token ${address} not read; trying again later`);
       return;
@@ -238,7 +246,15 @@ async function updateToken(tokenAddress: string, kind: Kind, toBlock: number): P
         transfersScannedTo: marker ?? null,
         reorgedTransfers: reorged === 0 ? { $in: [null, 0] } : reorged,
       },
-      { $set: { transfersScannedTo: Math.max(toBlock, marker ?? -1), reorgedTransfers: 0 } }
+      {
+        $set: {
+          transfersScannedTo: Math.max(toBlock, marker ?? -1),
+          reorgedTransfers: 0,
+          // its deposits and withdrawals are read up to the marker (from block 0, or on from a
+          // marker whose earlier rounds read them, as its stored mints show)
+          ...(wrapped && { wrappedDepositsScanned: true }),
+        },
+      }
     );
     if (moved.matchedCount === 0) {
       console.log(

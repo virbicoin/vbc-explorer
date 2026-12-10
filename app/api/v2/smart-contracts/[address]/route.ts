@@ -3,6 +3,9 @@ import { connectDB, Contract } from '@/models/index';
 import { sanitizeAddress, checkRateLimit, getClientIp, getSecurityHeaders } from '@/lib/security';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
 import { blockscoutCompilerVersion, blockscoutLicenseType } from '@/lib/api/v2/common';
+import { apiCache, CACHE_TTL } from '@/lib/cache';
+import { getChainId, getSourcifyConfig } from '@/lib/config';
+import { fetchSourcifyContract } from '@/lib/sourcify';
 import { getCode } from '@/lib/web3/provider';
 
 // The shared node connection (lib/web3/provider.ts)
@@ -52,6 +55,26 @@ export async function GET(
       );
     }
 
+    // A contract this explorer has not verified may be verified on the Sourcify server named in
+    // config.json (sourcify.url). Without that setting nothing is asked; an answer, also "not
+    // verified" or a failed lookup, is kept for five minutes.
+    const sourcify = getSourcifyConfig();
+    const chainId = getChainId();
+    const viaSourcify =
+      sourcify && !contract?.verified
+        ? await apiCache.getOrSet(
+            `v2:sourcify:${chainId}:${sanitizedAddress}`,
+            () =>
+              fetchSourcifyContract({
+                sourcifyUrl: sourcify.url,
+                repoUrl: sourcify.repoUrl,
+                chainId,
+                address: sanitizedAddress,
+              }),
+            CACHE_TTL.LONG
+          )
+        : null;
+
     // Blockscout API v2 response format
     const response: Record<string, unknown> = {
       // Basic info
@@ -82,9 +105,9 @@ export async function GET(
       verified_at: contract?.verifiedAt || null,
 
       // External verification
-      is_verified_via_sourcify: false,
+      is_verified_via_sourcify: viaSourcify?.verified ?? false,
       is_verified_via_eth_bytecode_db: false,
-      sourcify_repo_url: null,
+      sourcify_repo_url: viaSourcify?.repoUrl ?? null,
 
       // Proxy info
       is_self_destructed: false,

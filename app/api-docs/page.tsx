@@ -16,6 +16,7 @@ import {
   CheckIcon,
   ShieldCheckIcon,
   ArrowTopRightOnSquareIcon,
+  ArrowDownTrayIcon,
   RocketLaunchIcon,
   ServerIcon,
   GlobeAltIcon,
@@ -498,8 +499,9 @@ const apiCategories: ApiCategory[] = [
       {
         method: 'GET',
         path: '/api/blockheight',
-        description: 'Current block height (plain text)',
-        response: '1274207',
+        description:
+          'Current block height of the node, cached for 5 seconds (blockHeight is a decimal string, timestamp the server time in milliseconds)',
+        response: '{"blockHeight":"1274207","timestamp":1765368000000}',
         sampleUrl: '/api/blockheight',
       },
     ],
@@ -670,23 +672,34 @@ const apiCategories: ApiCategory[] = [
       {
         method: 'POST',
         path: '/api/contract/verify',
-        description: 'Submit contract for verification',
+        description:
+          'Verify a contract from one source file or a standard JSON input (JSON body, Content-Type: application/json). "verified" is false on a bytecode mismatch; an already verified contract answers 409.',
         params: [
-          'address (required)',
-          'sourceCode (required)',
-          'compilerVersion (required)',
-          'contractName (required)',
-          'optimizationEnabled (optional)',
-          'runs (optional)',
+          'address (required) - Contract address',
+          'sourceCode (required unless standardJsonInput is given) - One Solidity source file, compiled as submitted (up to 500 KB)',
+          'standardJsonInput (required unless sourceCode is given) - The Standard JSON Input as a string, compiled with its own settings (up to 500 KB)',
+          'compilerVersion (required) - Solidity release, e.g. "v0.8.30+commit.73712a01" or "0.8.30"',
+          'contractName (optional) - e.g. "MyContract" or "contracts/MyContract.sol:MyContract"; without it, the contract whose code matches is found',
+          'optimization (optional) - JSON boolean, optimizer on or off (source file only; default false)',
+          'optimizationRuns (optional) - Optimizer runs (source file only; default 200)',
+          "evmVersion (optional) - EVM version (source file only; default: the explorer's configured version, else the compiler's)",
         ],
-        response: '{"success":true,"message":"Contract verified successfully"}',
+        response:
+          '{"verified":true,"contract":{"address":"0x...","contractName":"...","compilerVersion":"0.8.30+commit.73712a01","abi":"[...]",...},"message":"Contract successfully verified"}',
       },
       {
         method: 'POST',
         path: '/api/contract/interact',
-        description: 'Encode/decode contract function calls',
-        params: ['address (required)', 'abi (required)', 'method (required)', 'params (optional)'],
-        response: '{"data":"0x..."}',
+        description:
+          'Call allowlisted read-only contract methods (e.g. balanceOf, totalSupply, getReserves)',
+        params: [
+          'contractAddress (required) - Contract address',
+          'abi (required) - JSON ABI array',
+          'method (required) - Allowlisted read-only method',
+          'params (optional) - Method arguments array',
+          'from (optional) - Caller address',
+        ],
+        response: '{"result":...}',
       },
     ],
   },
@@ -737,9 +750,10 @@ const apiCategories: ApiCategory[] = [
       {
         method: 'GET',
         path: '/api/search/blocks-by-miner',
-        description: 'Search blocks mined by specific address',
-        params: ['miner (required) - Miner address', 'page (optional)', 'limit (optional)'],
-        response: '{"blocks":[...],"total":...}',
+        description: 'List up to 50 most recent blocks mined by a specific address',
+        params: ['miner (required) - Miner address'],
+        response:
+          '[{"number":...,"hash":"0x...","miner":"0x...","timestamp":...,"transactionCount":...,"gasUsed":...,"gasLimit":...}]',
       },
     ],
   },
@@ -781,14 +795,15 @@ const apiCategories: ApiCategory[] = [
       {
         method: 'GET',
         path: '/api/dex/chart/[pair]',
-        description: 'Price chart data for a pair',
+        description:
+          "Price candles of a pair, its price and the 24-hour change (%), high, low and number of trades. Prices are those of the token other than the wrapped native coin, in the other token; a candle's time is the start of its period (Unix seconds) and its volume the amount of that token traded.",
         params: [
           'pair (required) - Pair address',
-          'interval (optional) - 1h, 4h, 1d',
-          'limit (optional)',
+          'timeframe (optional) - Candle length: 15m, 1h, 4h, 1d or 1w (default 1h; any other value gives 1h)',
+          'count (optional) - Number of candles, 1-500 (default 100)',
         ],
         response:
-          '[{"timestamp":...,"open":"...","high":"...","low":"...","close":"...","volume":"..."}]',
+          '{"success":true,"data":{"pair":"0x...","timeframe":"1h","candles":[{"time":...,"open":...,"high":...,"low":...,"close":...,"volume":...}],"price":...,"last24h":{"change":...,"high":...,"low":...,"trades":...}}}',
       },
       {
         method: 'GET',
@@ -839,9 +854,10 @@ const apiCategories: ApiCategory[] = [
       {
         method: 'GET',
         path: '/api/dex/cmc/orderbook/[pair]',
-        description: 'CMC orderbook (AMM simulated)',
-        params: ['pair (required) - Pair identifier', 'depth (optional)'],
-        response: '{"timestamp":...,"bids":[...],"asks":[...]}',
+        description: 'CMC orderbook (AMM simulated at fixed liquidity depths: 0.1%–10%)',
+        params: ['pair (required) - Pair identifier (BASE_QUOTE)'],
+        response:
+          '{"timestamp":...,"bids":[["price","quantity"],...],"asks":[["price","quantity"],...]}',
       },
       {
         method: 'GET',
@@ -899,9 +915,9 @@ const apiCategories: ApiCategory[] = [
       {
         method: 'GET',
         path: '/api/dex/defillama/historical',
-        description: 'Historical TVL data',
-        params: ['days (optional) - Number of days'],
-        response: '[{"date":"...","tvl":...}]',
+        description: 'Historical 30-day TVL data in DefiLlama protocol format',
+        response:
+          '{"id":"...","name":"...","symbol":"...","category":"Dexes","chains":[...],"currentChainTvls":{...},"chainTvls":{"<chain>":{"tvl":[{"date":...,"totalLiquidityUSD":...}],"tokens":[]}},"tvl":...}',
         sampleUrl: '/api/dex/defillama/historical',
       },
     ],
@@ -997,9 +1013,10 @@ const apiCategories: ApiCategory[] = [
       {
         method: 'GET',
         path: '/api/dex/geckoterminal/simple/price',
-        description: 'Simple token price lookup',
-        params: ['ids (required) - Token addresses (comma-separated)'],
-        response: '{"0x...":{"usd":...,"usd_24h_change":...}}',
+        description: 'Simple token price lookup in USD (GeckoTerminal JSON:API format)',
+        params: ['addresses (required) - Token addresses (comma-separated, max 30)'],
+        response:
+          '{"data":{"id":"...","type":"simple_token_price","attributes":{"token_prices":{"0x...":"..."}}}}',
       },
     ],
   },
@@ -1011,9 +1028,10 @@ const apiCategories: ApiCategory[] = [
       {
         method: 'POST',
         path: '/api/launchpad/register',
-        description: 'Register a newly created token',
-        params: ['tokenAddress (required)', 'transactionHash (required)', 'creator (required)'],
-        response: '{"success":true,"token":{...}}',
+        description:
+          'Register a factory-created Launchpad token (metadata verified and read on-chain)',
+        params: ['tokenAddress (required) - Deployed token contract address'],
+        response: '{"success":true,"message":"...","token":{...}}',
       },
       {
         method: 'POST',
@@ -1030,6 +1048,14 @@ const apiCategories: ApiCategory[] = [
     endpoints: [
       {
         method: 'GET',
+        path: '/api/openapi',
+        description:
+          'OpenAPI 3.1 description of this API (every endpoint, with its parameters and responses), for API clients and code generators',
+        response: '{"openapi":"3.1.0","info":{"title":"..."},"servers":[...],"paths":{...}}',
+        sampleUrl: '/api/openapi',
+      },
+      {
+        method: 'GET',
         path: '/api/config/client',
         description: 'Client-side configuration (currency, network, explorer)',
         response:
@@ -1039,9 +1065,15 @@ const apiCategories: ApiCategory[] = [
       {
         method: 'POST',
         path: '/api/web3relay',
-        description: 'Web3 RPC relay (eth_call, eth_getBalance, etc.)',
-        params: ['method (required) - RPC method', 'params (required) - Method params'],
-        response: '{"jsonrpc":"2.0","id":1,"result":"..."}',
+        description:
+          'Legacy explorer lookup relay for a transaction, address, or block (not JSON-RPC 2.0)',
+        params: [
+          'tx (optional) - Transaction hash',
+          'addr (optional) - Address (requires options)',
+          'options (optional) - Array of balance, count, bytecode (with addr)',
+          'block (optional) - Block number',
+        ],
+        response: '{"balance":"...","count":...,"bytecode":"0x..."}',
       },
       {
         method: 'POST',
@@ -1074,7 +1106,7 @@ function CopyButton({ text }: { text: string }) {
   return (
     <button
       onClick={handleCopy}
-      className="p-1 hover:bg-gray-700 rounded transition-colors"
+      className="p-1 hover:bg-gray-700 rounded transition-colors flex-shrink-0"
       title="Copy to clipboard"
     >
       {copied ? (
@@ -1103,7 +1135,7 @@ function EndpointCard({ endpoint }: { endpoint: ApiEndpoint }) {
         </span>
         <div className="flex-1 min-w-0">
           <code className="text-purple-400 text-sm break-all">{endpoint.path}</code>
-          <p className="text-gray-500 text-xs mt-0.5">{endpoint.description}</p>
+          <p className="text-gray-500 text-xs mt-0.5 break-words">{endpoint.description}</p>
         </div>
         {endpoint.sampleUrl && (
           <a
@@ -1128,7 +1160,8 @@ function EndpointCard({ endpoint }: { endpoint: ApiEndpoint }) {
       </div>
 
       {expanded && (
-        <div className="mt-3 pl-10 space-y-2">
+        // indented under the path from 640px up; phones keep the whole card width for the details
+        <div className="mt-3 sm:pl-10 space-y-2">
           {endpoint.sampleUrl && (
             <div>
               <h4 className="text-xs text-gray-500 uppercase mb-1">Try it</h4>
@@ -1137,7 +1170,7 @@ function EndpointCard({ endpoint }: { endpoint: ApiEndpoint }) {
                   href={endpoint.sampleUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-blue-400 hover:text-blue-300 text-xs break-all"
+                  className="min-w-0 text-blue-400 hover:text-blue-300 text-xs break-all"
                 >
                   {endpoint.sampleUrl}
                 </a>
@@ -1151,7 +1184,7 @@ function EndpointCard({ endpoint }: { endpoint: ApiEndpoint }) {
               <h4 className="text-xs text-gray-500 uppercase mb-1">Parameters</h4>
               <ul className="space-y-0.5">
                 {endpoint.params.map((param, i) => (
-                  <li key={i} className="text-xs text-gray-300">
+                  <li key={i} className="text-xs text-gray-300 break-words">
                     <code className="text-yellow-400">{param.split(' ')[0]}</code>
                     <span className="text-gray-500 ml-1">
                       {param.includes('(') ? param.substring(param.indexOf('(')) : ''}
@@ -1165,8 +1198,10 @@ function EndpointCard({ endpoint }: { endpoint: ApiEndpoint }) {
           {endpoint.response && (
             <div>
               <h4 className="text-xs text-gray-500 uppercase mb-1">Response</h4>
-              <div className="bg-gray-900 rounded p-2 flex items-start justify-between">
-                <code className="text-green-400 text-xs break-all">{endpoint.response}</code>
+              <div className="bg-gray-900 rounded p-2 flex items-start justify-between gap-2">
+                <code className="min-w-0 text-green-400 text-xs break-all">
+                  {endpoint.response}
+                </code>
                 <CopyButton text={endpoint.response} />
               </div>
             </div>
@@ -1175,8 +1210,8 @@ function EndpointCard({ endpoint }: { endpoint: ApiEndpoint }) {
           {endpoint.example && (
             <div>
               <h4 className="text-xs text-gray-500 uppercase mb-1">Example</h4>
-              <div className="bg-gray-900 rounded p-2 flex items-start justify-between">
-                <code className="text-cyan-400 text-xs break-all">{endpoint.example}</code>
+              <div className="bg-gray-900 rounded p-2 flex items-start justify-between gap-2">
+                <code className="min-w-0 text-cyan-400 text-xs break-all">{endpoint.example}</code>
                 <CopyButton text={endpoint.example} />
               </div>
             </div>
@@ -1232,19 +1267,41 @@ export default function ApiDocsPage() {
       {/* Header */}
       <div className="bg-gradient-to-r from-purple-900/50 to-blue-900/50 border-b border-gray-800">
         <div className="max-w-7xl mx-auto px-4 py-8">
-          <div className="flex items-center gap-4 mb-4">
-            <div className="p-3 bg-purple-500/20 rounded-xl">
-              <DocumentTextIcon className="w-8 h-8 text-purple-400" />
+          <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="p-3 bg-purple-500/20 rounded-xl flex-shrink-0">
+                <DocumentTextIcon className="w-8 h-8 text-purple-400" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-2xl font-bold text-white">API Documentation</h1>
+                <p className="text-gray-400 text-sm break-words">{explorerName} REST API</p>
+              </div>
             </div>
-            <div>
-              <h1 className="text-2xl font-bold text-white">API Documentation</h1>
-              <p className="text-gray-400 text-sm">{explorerName} REST API</p>
+            {/* The machine-readable description of every endpoint (plain links: a JSON file, not a page) */}
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href="/api/openapi"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 rounded-lg text-purple-300 text-sm transition-colors"
+              >
+                <CodeBracketIcon className="w-4 h-4" />
+                OpenAPI 3.1 JSON
+              </a>
+              <a
+                href="/api/openapi"
+                download="openapi.json"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gray-800 hover:bg-gray-700 border border-gray-700 rounded-lg text-gray-300 text-sm transition-colors"
+              >
+                <ArrowDownTrayIcon className="w-4 h-4" />
+                Download
+              </a>
             </div>
           </div>
 
           {/* Search */}
           <div className="flex flex-wrap gap-4 mt-6">
-            <div className="flex-1 min-w-64">
+            <div className="grow basis-64 min-w-0">
               <div className="relative">
                 <MagnifyingGlassIcon className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-500" />
                 <input
@@ -1256,12 +1313,15 @@ export default function ApiDocsPage() {
                 />
               </div>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-gray-500 text-sm">Base URL:</span>
-              <code className="px-2 py-1 bg-gray-800 rounded text-purple-400 text-sm">
-                {baseUrl || ''}
-              </code>
-              <CopyButton text={baseUrl || ''} />
+            {/* On a phone the URL goes under its label (smaller), and a long one wraps */}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 max-w-full">
+              <span className="text-gray-500 text-sm flex-shrink-0">Base URL:</span>
+              <div className="flex items-center gap-2 min-w-0">
+                <code className="min-w-0 px-2 py-1 bg-gray-800 rounded text-purple-400 text-xs sm:text-sm break-all">
+                  {baseUrl || ''}
+                </code>
+                <CopyButton text={baseUrl || ''} />
+              </div>
             </div>
           </div>
         </div>
@@ -1296,7 +1356,9 @@ export default function ApiDocsPage() {
                     }`}
                   >
                     <span className="flex-shrink-0">{category.icon}</span>
-                    <span className="flex-1 text-left">{category.name.split(' - ')[0]}</span>
+                    <span className="flex-1 min-w-0 text-left">
+                      {category.name.split(' - ')[0]}
+                    </span>
                     {category.badge && (
                       <span className="flex-shrink-0 px-1.5 py-0.5 bg-green-500/20 text-green-400 text-[10px] rounded">
                         {category.badge}
@@ -1327,13 +1389,16 @@ export default function ApiDocsPage() {
           </div>
 
           {/* Content */}
-          <div className="flex-1 space-y-6">
+          <div className="flex-1 min-w-0 space-y-6">
             {filteredCategories.map((category) => (
               <div key={category.name} id={category.name.toLowerCase().replace(/\s+/g, '-')}>
                 <div className="flex items-center gap-2 mb-3">
-                  <div className="p-1.5 bg-gray-800 rounded text-purple-400">{category.icon}</div>
-                  <div>
-                    <h2 className="text-lg font-bold text-white flex items-center gap-2">
+                  <div className="p-1.5 bg-gray-800 rounded text-purple-400 flex-shrink-0">
+                    {category.icon}
+                  </div>
+                  {/* the badge goes under a long name on a narrow screen */}
+                  <div className="min-w-0">
+                    <h2 className="text-lg font-bold text-white flex flex-wrap items-center gap-x-2 gap-y-1">
                       {category.name}
                       {category.badge && (
                         <span className="px-2 py-0.5 bg-green-500/20 text-green-400 text-xs rounded">
@@ -1341,7 +1406,7 @@ export default function ApiDocsPage() {
                         </span>
                       )}
                     </h2>
-                    <p className="text-gray-500 text-xs">{category.description}</p>
+                    <p className="text-gray-500 text-xs break-words">{category.description}</p>
                   </div>
                 </div>
 
