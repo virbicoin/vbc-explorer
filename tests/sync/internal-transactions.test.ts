@@ -652,6 +652,88 @@ describe('Geth call traces', () => {
     expect(docs[2]).toMatchObject({ createdContract: C });
   });
 
+  it('leaves out calls into a precompile that move no value, as a Parity trace does', () => {
+    const precompile = (n: string) => '0x' + n.padStart(40, '0');
+    const E = '0x' + '5'.repeat(40); // an account without code
+    const frames = parityTracesFromGethCallTrace({
+      type: 'CALL',
+      from: A,
+      to: R,
+      value: '0x0',
+      gas: '0x30000',
+      gasUsed: '0x20000',
+      input: '0x12345678',
+      calls: [
+        // ecrecover and sha256, as Geth 1.10+ lists them
+        {
+          type: 'STATICCALL',
+          from: R,
+          to: precompile('1'),
+          gas: '0xbb8',
+          gasUsed: '0xbb8',
+          input: '0x00',
+        },
+        {
+          type: 'STATICCALL',
+          from: R,
+          to: precompile('2'),
+          gas: '0x100',
+          gasUsed: '0x48',
+          input: '0x',
+        },
+        // a value moved to a precompile stays a transfer
+        {
+          type: 'CALL',
+          from: R,
+          to: precompile('4'),
+          value: '0x3e8',
+          gas: '0x8fc',
+          gasUsed: '0x12',
+          input: '0x',
+        },
+        // not a precompile: kept even without value
+        { type: 'CALL', from: R, to: E, value: '0x0', gas: '0x100', gasUsed: '0x0', input: '0x' },
+        // a failed call into a precompile (0x0A, written in capitals) goes too
+        {
+          type: 'CALL',
+          from: R,
+          to: precompile('A'),
+          value: '0x0',
+          gas: '0xd7a',
+          gasUsed: '0xd7a',
+          input: '0x',
+          error: 'out of gas',
+        },
+        {
+          type: 'CALL',
+          from: R,
+          to: W,
+          value: '0x5',
+          gas: '0x900',
+          gasUsed: '0x800',
+          input: '0x',
+          calls: [
+            {
+              type: 'STATICCALL',
+              from: W,
+              to: precompile('100'),
+              gas: '0xd7a',
+              gasUsed: '0xd7a',
+              input: '0x',
+            },
+          ],
+        },
+      ],
+    });
+    expect(frames.map((frame) => [frame.action.to, frame.traceAddress, frame.subtraces])).toEqual([
+      [R, [], 3],
+      [precompile('4'), [0], 0],
+      [E, [1], 0],
+      [W, [2], 0],
+    ]);
+    expect(frames[1].action).toMatchObject({ callType: 'call', value: '0x3e8' });
+  });
+
   it('switches to debug_traceTransaction on a node without trace_transaction', async () => {
     const seen: string[] = [];
     const node = http.createServer((req, res) => {

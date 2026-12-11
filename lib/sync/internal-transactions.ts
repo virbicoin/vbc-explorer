@@ -15,6 +15,11 @@
  *   top-level call is the transaction itself, a top-level creation is kept
  *   because it names the created contract. Block rewards are not internal
  *   transactions.
+ * - A call into a precompile that moves no value is not a frame here.
+ *   OpenEthereum's trace leaves it out, and so did Geth's JS `callTracer` before
+ *   1.10; Geth's native `callTracer` lists it (every ecrecover becomes a frame).
+ *   `parityTracesFromGethCallTrace()` drops it, so both kinds of node give a
+ *   transaction the same frames.
  * - `error` is the frame's own error; `reverted` also covers the frames below a
  *   failed one, whose effects (value moved, contract created) were undone.
  * - Writes go block range by block range and replace whatever the range held,
@@ -172,16 +177,41 @@ export interface GethCallFrame {
 }
 
 /**
+ * Precompiled contracts on Ethereum and the chains that follow it: 0x01-0x11 (up to the BLS12-381
+ * set) and P256VERIFY at 0x100.
+ */
+const PRECOMPILE_ADDRESSES = new Set(
+  [...Array.from({ length: 0x11 }, (_, i) => i + 1), 0x100].map(
+    (n) => `0x${n.toString(16).padStart(40, '0')}`
+  )
+);
+
+/**
+ * A call into a precompile that moves no value and calls nothing. OpenEthereum's
+ * `trace_transaction` leaves these out below the top level, and so did Geth's JS `callTracer`
+ * before 1.10; Geth's native `callTracer` lists them.
+ */
+function isPrecompileCall(frame: GethCallFrame): boolean {
+  const kind = (frame.type || 'CALL').toUpperCase();
+  if (!['CALL', 'CALLCODE', 'STATICCALL', 'DELEGATECALL'].includes(kind)) return false;
+  if (frame.calls?.length) return false;
+  const movesValue = kind === 'CALL' || kind === 'CALLCODE';
+  if (movesValue && quantity(frame.value) !== '0') return false;
+  return PRECOMPILE_ADDRESSES.has((frame.to ?? '').toLowerCase());
+}
+
+/**
  * Parity-style frames, depth first as `trace_transaction` lists them, from a Geth call tree:
  * `traceAddress` is the path of child indices and `subtraces` the number of children. Value is
  * only moved by CALL / CALLCODE frames, so DELEGATECALL and STATICCALL get 0 whatever the tracer
- * repeats from the caller.
+ * repeats from the caller. Calls into a precompile that move no value are left out
+ * (`isPrecompileCall()`), and the frames after them are numbered as OpenEthereum numbers them.
  */
 export function parityTracesFromGethCallTrace(root: GethCallFrame): ParityTrace[] {
   const frames: ParityTrace[] = [];
   const walk = (frame: GethCallFrame, traceAddress: number[]) => {
     const kind = (frame.type || 'CALL').toUpperCase();
-    const calls = frame.calls ?? [];
+    const calls = (frame.calls ?? []).filter((child) => !isPrecompileCall(child));
     const base = {
       subtraces: calls.length,
       traceAddress,
