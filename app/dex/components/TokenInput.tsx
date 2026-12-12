@@ -8,6 +8,7 @@ import {
   useTokenBalance,
   formatTokenAmount,
   formatTokenAmountForInput,
+  isAmountInput,
   isNativeToken,
 } from '@/lib/dex/hooks';
 import { TokenSelector } from './TokenSelector';
@@ -64,9 +65,6 @@ export function TokenInput({
     }
   };
 
-  // Calculate USD value (placeholder)
-  const usdValue = amount ? `≈ $${(parseFloat(amount || '0') * 0.001).toFixed(2)}` : '';
-
   return (
     <div
       className={`relative bg-gradient-to-br ${readOnly ? 'from-gray-800/80 to-gray-900/80' : 'from-gray-800 to-gray-850'} rounded-2xl p-5 border ${readOnly ? 'border-gray-700/50' : 'border-gray-700 hover:border-gray-600'} transition-all`}
@@ -110,8 +108,8 @@ export function TokenInput({
             value={amount}
             onChange={(e) => {
               const value = e.target.value;
-              // Allow only numbers and decimals
-              if (/^[0-9]*\.?[0-9]*$/.test(value)) {
+              // Digits and one decimal point, no more fraction digits than the token has
+              if (isAmountInput(value, token.decimals, amount)) {
                 onAmountChange(value);
               }
             }}
@@ -121,9 +119,6 @@ export function TokenInput({
               readOnly ? 'text-gray-400 cursor-not-allowed' : 'text-white'
             }`}
           />
-          {amount && parseFloat(amount) > 0 && (
-            <div className="text-sm text-gray-500 mt-1">{usdValue}</div>
-          )}
         </div>
         <TokenSelector
           selectedToken={token}

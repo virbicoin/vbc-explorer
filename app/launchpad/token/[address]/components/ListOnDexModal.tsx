@@ -11,7 +11,7 @@ import {
   usePublicClient,
 } from 'wagmi';
 import { getDexContracts, FACTORY_ABI, ERC20_ABI, ROUTER_ABI } from '@/lib/dex/config';
-import { getRouterKind } from '@/lib/dex/hooks';
+import { getRouterKind, isAmountInput, parseTokenAmount } from '@/lib/dex/hooks';
 import Link from '@/components/Link';
 import { getCurrencySymbol, initializeCurrencyConfig } from '@/lib/client-config';
 
@@ -97,9 +97,9 @@ export default function ListOnDexModal({
   // the router could not be read, so the wallet was not asked
   const [routerError, setRouterError] = useState<Error | null>(null);
 
-  // Calculate parsed amounts
-  const parsedTokenAmount = tokenAmount ? parseUnits(tokenAmount, tokenDecimals) : 0n;
-  const parsedNativeAmount = nativeAmount ? parseUnits(nativeAmount, 18) : 0n;
+  // Calculate parsed amounts (parseUnits() throws on input like "1e5", and this runs during render)
+  const parsedTokenAmount = parseTokenAmount(tokenAmount, tokenDecimals);
+  const parsedNativeAmount = parseTokenAmount(nativeAmount, 18);
 
   // Check if we need approval
   const needsApproval =
@@ -323,9 +323,14 @@ export default function ListOnDexModal({
                 <label className="block text-sm text-gray-400 mb-2">{tokenSymbol} Amount</label>
                 <div className="relative">
                   <input
-                    type="number"
+                    type="text"
+                    inputMode="decimal"
                     value={tokenAmount}
-                    onChange={(e) => setTokenAmount(e.target.value)}
+                    onChange={(e) => {
+                      if (isAmountInput(e.target.value, tokenDecimals, tokenAmount)) {
+                        setTokenAmount(e.target.value);
+                      }
+                    }}
                     placeholder="0.0"
                     className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 pr-20 text-white text-lg focus:outline-none focus:border-purple-500"
                     disabled={isProcessing}
@@ -350,9 +355,14 @@ export default function ListOnDexModal({
                 </label>
                 <div className="relative">
                   <input
-                    type="number"
+                    type="text"
+                    inputMode="decimal"
                     value={nativeAmount}
-                    onChange={(e) => setNativeAmount(e.target.value)}
+                    onChange={(e) => {
+                      if (isAmountInput(e.target.value, 18, nativeAmount)) {
+                        setNativeAmount(e.target.value);
+                      }
+                    }}
                     placeholder="0.0"
                     className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 pr-20 text-white text-lg focus:outline-none focus:border-purple-500"
                     disabled={isProcessing}

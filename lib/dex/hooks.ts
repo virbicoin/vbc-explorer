@@ -33,13 +33,52 @@ export const WRAPPED_NATIVE_TOKEN = new Proxy({} as Token, {
 // Utility Functions
 // ============================================
 
+const NATIVE_ADDRESS = '0x0000000000000000000000000000000000000000';
+
 export function isNativeToken(token: Token): boolean {
-  return token.address === '0x0000000000000000000000000000000000000000';
+  return token.address === NATIVE_ADDRESS;
 }
 
 export function getTokenAddress(token: Token): Address {
   const contracts = getDexContracts();
   return isNativeToken(token) ? contracts.wrappedNative : token.address;
+}
+
+// A token as the pair list (/api/dex/pairs) gives it
+export interface PairListToken {
+  address: string;
+  name: string;
+  symbol: string;
+  decimals: number;
+  logoURI?: string;
+}
+
+// The two tokens of a pair as the DEX pages hold them: the wrapped coin becomes the coin (the
+// pages trade the coin and wrap it themselves), and the coin comes first. Tokens are taken from
+// the DEX token list; one the list leaves out keeps the details the pair list gave.
+export function pairTokensForPage(
+  pair: readonly [PairListToken, PairListToken],
+  listed: readonly Token[],
+  wrappedNative: string | undefined
+): [Token, Token] {
+  const wrapped = wrappedNative?.toLowerCase();
+  const toToken = (t: PairListToken): Token => {
+    const isWrapped = !!wrapped && t.address.toLowerCase() === wrapped;
+    const shown = isWrapped ? NATIVE_ADDRESS : t.address.toLowerCase();
+    const found = listed.find((x) => x.address.toLowerCase() === shown);
+    if (found) return found;
+    if (isWrapped) return getNativeToken();
+    return {
+      address: t.address as Address,
+      name: t.name,
+      symbol: t.symbol,
+      decimals: t.decimals,
+      logoURI: t.logoURI,
+    };
+  };
+  const first = toToken(pair[0]);
+  const second = toToken(pair[1]);
+  return isNativeToken(second) ? [second, first] : [first, second];
 }
 
 export function formatTokenAmount(
@@ -71,27 +110,47 @@ export function formatTokenAmount(
   });
 }
 
-// Format token amount for input fields (no comma separators)
+// Format an amount for an input field: plain digits, no separators. Exact (no float): the
+// digits past displayDecimals are cut, never rounded up, so MAX and the percentage buttons
+// never ask for more than the balance, and parseTokenAmount() reads the same amount back.
 export function formatTokenAmountForInput(
   amount: bigint,
   decimals: number = 18,
   displayDecimals: number = 18
 ): string {
-  // Handle zero decimals tokens (like VBCAT)
-  if (decimals === 0) {
-    return amount.toString();
-  }
-
-  const formatted = formatUnits(amount, decimals);
-  const num = parseFloat(formatted);
-  if (num === 0) return '0';
-  // Return number without thousands separators for input fields
-  // Limit display decimals to actual token decimals
-  const effectiveDecimals = Math.min(displayDecimals, decimals);
-  return num.toFixed(effectiveDecimals).replace(/\.?0+$/, '');
+  if (amount <= 0n) return '0';
+  const [whole, fraction = ''] = formatUnits(amount, decimals).split('.');
+  const kept = fraction.slice(0, Math.max(0, Math.min(displayDecimals, decimals)));
+  const trimmed = kept.replace(/0+$/, '');
+  return trimmed ? `${whole}.${trimmed}` : whole;
 }
 
+// Digits with at most one decimal point ("1", "1.5", ".5", "1.")
+const AMOUNT_PATTERN = /^[0-9]*\.?[0-9]*$/;
+
+function fractionDigits(value: string): number {
+  const dot = value.indexOf('.');
+  return dot === -1 ? 0 : value.length - dot - 1;
+}
+
+// What an amount field lets the user type: a plain decimal with no more fraction digits than
+// the token has (no point at all for a token with 0 decimals). Deleting is always allowed
+// (`previous` is the field's value before the keystroke), so an amount typed for another token
+// can still be shortened.
+export function isAmountInput(value: string, decimals: number = 18, previous?: string): boolean {
+  if (!AMOUNT_PATTERN.test(value)) return false;
+  if (previous !== undefined && value.length < previous.length) return true;
+  if (decimals === 0) return !value.includes('.');
+  return fractionDigits(value) <= decimals;
+}
+
+// Read an amount the user typed. Anything that is not a plain non-negative decimal ("1e5",
+// "-1", "0x10", "") is 0, so a render that reads the field never throws. So is an amount with
+// more fraction digits than the token has: parseUnits() would round it ("1.5" of a token with
+// 0 decimals would be sent as 2).
 export function parseTokenAmount(amount: string, decimals: number = 18): bigint {
+  if (!AMOUNT_PATTERN.test(amount) || !/[0-9]/.test(amount)) return 0n;
+  if (fractionDigits(amount) > decimals) return 0n;
   try {
     return parseUnits(amount, decimals);
   } catch {

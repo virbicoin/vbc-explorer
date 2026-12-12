@@ -253,7 +253,7 @@ export function SwapContent({ initialFrom, initialTo, onTokensChange }: SwapCont
   }, [amountOut, slippage]);
 
   // Check allowance
-  const { data: allowance } = useTokenAllowance(
+  const { data: allowance, refetch: refetchAllowance } = useTokenAllowance(
     tokenIn.address as Address,
     address,
     DEX_CONTRACTS.router
@@ -272,6 +272,12 @@ export function SwapContent({ initialFrom, initialTo, onTokensChange }: SwapCont
     isConfirming: isApproveConfirming,
     isSuccess: isApproveSuccess,
   } = useApproveToken();
+
+  // The allowance is on the chain once the approval is mined: read it again (it is not polled,
+  // so until then the button kept asking for the same approval)
+  useEffect(() => {
+    if (isApproveSuccess && !isNativeToken(tokenIn)) refetchAllowance();
+  }, [isApproveSuccess, tokenIn, refetchAllowance]);
 
   // Swap hook
   const {

@@ -28,8 +28,11 @@ import {
   getTokenAddress,
   formatTokenAmount,
   formatTokenAmountForInput,
+  isAmountInput,
   parseTokenAmount,
   calculateMinAmount,
+  pairTokensForPage,
+  type PairListToken,
 } from '@/lib/dex/hooks';
 import { useDexTokens } from '@/hooks/useDexTokens';
 import { useTokenConfig } from '@/hooks/useTokenConfig';
@@ -92,8 +95,8 @@ const getLPUnit = (rawAmount: bigint): string => {
 interface AllPairInfo {
   address: string;
   name: string;
-  token0: { address: string; symbol: string; logoURI?: string };
-  token1: { address: string; symbol: string; logoURI?: string };
+  token0: PairListToken;
+  token1: PairListToken;
 }
 
 export function PoolContent({
@@ -117,26 +120,25 @@ export function PoolContent({
         const res = await fetch('/api/dex/pairs');
         const data = await res.json();
         if (data.success && data.data?.pairs) {
+          const tokenInfo = (t: PairListToken): PairListToken => ({
+            address: t.address,
+            name: t.name,
+            symbol: t.symbol,
+            decimals: t.decimals,
+            logoURI: t.logoURI,
+          });
           setAllPairs(
             data.data.pairs.map(
               (p: {
                 address: string;
                 name: string;
-                baseToken: { address: string; symbol: string; logoURI?: string };
-                quoteToken: { address: string; symbol: string; logoURI?: string };
+                baseToken: PairListToken;
+                quoteToken: PairListToken;
               }) => ({
                 address: p.address,
                 name: p.name,
-                token0: {
-                  address: p.baseToken.address,
-                  symbol: p.baseToken.symbol,
-                  logoURI: p.baseToken.logoURI,
-                },
-                token1: {
-                  address: p.quoteToken.address,
-                  symbol: p.quoteToken.symbol,
-                  logoURI: p.quoteToken.logoURI,
-                },
+                token0: tokenInfo(p.baseToken),
+                token1: tokenInfo(p.quoteToken),
               })
             )
           );
@@ -369,11 +371,13 @@ export function PoolContent({
       const nativeToken = allTokens.find(
         (t) => t.address === '0x0000000000000000000000000000000000000000'
       );
-      if (nativeToken && tokenA.symbol !== nativeToken.symbol) {
+      // Only refresh the coin itself (its name and logo arrive with the token list). A token A
+      // the user picked, or a position opened below, is not the coin and stays as it is.
+      if (nativeToken && isNativeToken(tokenA) && tokenA.symbol !== nativeToken.symbol) {
         setTokenA(nativeToken);
       }
     }
-  }, [allTokens, tokenA.symbol, initialPairSet, initialTokenA, initialTokenB]);
+  }, [allTokens, tokenA, initialPairSet, initialTokenA, initialTokenB]);
 
   // Set tokens from tokenA/tokenB URL parameters (for pair-based navigation)
   useEffect(() => {
@@ -501,7 +505,8 @@ export function PoolContent({
     [amountA, tokenA.decimals]
   );
   const amountBParsed = useMemo(
-    () => parseTokenAmount(amountB, tokenB?.decimals || 18),
+    // `??`, not `||`: a token can have 0 decimals (VBCAT), and `0 || 18` read it as 18
+    () => parseTokenAmount(amountB, tokenB?.decimals ?? 18),
     [amountB, tokenB?.decimals]
   );
   const lpAmountParsed = useMemo(() => parseTokenAmount(lpAmount, 18), [lpAmount]);
@@ -561,12 +566,12 @@ export function PoolContent({
   };
 
   // Check allowances
-  const { data: allowanceA } = useTokenAllowance(
+  const { data: allowanceA, refetch: refetchAllowanceA } = useTokenAllowance(
     tokenA.address as Address,
     address,
     DEX_CONTRACTS.router
   );
-  const { data: allowanceB } = useTokenAllowance(
+  const { data: allowanceB, refetch: refetchAllowanceB } = useTokenAllowance(
     tokenB?.address as Address,
     address,
     DEX_CONTRACTS.router
@@ -585,7 +590,20 @@ export function PoolContent({
   }, [tokenB, allowanceB, amountBParsed]);
 
   // Approve hook
-  const { approve, isPending: isApproving, isConfirming: isApproveConfirming } = useApproveToken();
+  const {
+    approve,
+    isPending: isApproving,
+    isConfirming: isApproveConfirming,
+    isSuccess: isApproveSuccess,
+  } = useApproveToken();
+
+  // The allowance is on the chain once the approval is mined: read it again (it is not polled,
+  // so until then the button kept asking for the same approval)
+  useEffect(() => {
+    if (!isApproveSuccess) return;
+    if (!isNativeToken(tokenA)) refetchAllowanceA();
+    if (tokenB && !isNativeToken(tokenB)) refetchAllowanceB();
+  }, [isApproveSuccess, tokenA, tokenB, refetchAllowanceA, refetchAllowanceB]);
 
   // Add liquidity hook
   const {
@@ -873,6 +891,25 @@ export function PoolContent({
       handleRemoveLiquidity();
     }
   };
+
+  // Open a position from "Your Positions" in the Remove tab, with both of its tokens. Before,
+  // only token B was set, from the pair list's address: a coin pair's address is the wrapped
+  // coin, which this page's token list does not carry, so the click did nothing; any other
+  // pair opened with the coin as token A, which is a different pair.
+  const openPosition = useCallback(
+    (position: { token0: PairListToken; token1: PairListToken }) => {
+      const [first, second] = pairTokensForPage(
+        [position.token0, position.token1],
+        allTokens,
+        wrappedNativeAddress || DEX_CONTRACTS.wrappedNative
+      );
+      setTokenA(first);
+      setTokenB(second);
+      setLpAmount('');
+      setActiveTab('remove');
+    },
+    [allTokens, wrappedNativeAddress]
+  );
 
   return (
     <div className="max-w-lg mx-auto">
@@ -1167,7 +1204,9 @@ export function PoolContent({
                 <input
                   type="text"
                   value={lpAmount}
-                  onChange={(e) => setLpAmount(e.target.value)}
+                  onChange={(e) => {
+                    if (isAmountInput(e.target.value, 18, lpAmount)) setLpAmount(e.target.value);
+                  }}
                   placeholder="0.0"
                   className="w-full bg-transparent text-3xl font-bold outline-none text-white placeholder-gray-600"
                 />
@@ -1348,16 +1387,7 @@ export function PoolContent({
               <div
                 key={position.lpToken}
                 className="bg-gray-800/60 border border-gray-700/50 rounded-2xl p-4 hover:border-gray-600 transition-colors cursor-pointer"
-                onClick={() => {
-                  // Find and set tokenB to the non-wrapped token
-                  const targetToken = allTokens.find(
-                    (t) => t.address.toLowerCase() === position.token1.address.toLowerCase()
-                  );
-                  if (targetToken) {
-                    setTokenB(targetToken);
-                    setActiveTab('remove');
-                  }
-                }}
+                onClick={() => openPosition(position)}
               >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3">
