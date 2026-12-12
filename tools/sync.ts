@@ -13,12 +13,14 @@ import {
   attachUncleReward,
   createChainNode,
   dbHeadNumber,
+  fetchReceipts,
   loadSyncState,
   normalizeBlock,
   normalizeTransaction,
   processNewBlock,
   resolveSyncSettings,
   saveSyncState,
+  toHex,
   toNumber,
   toText,
   upsertBlocks,
@@ -26,6 +28,7 @@ import {
   verifyConfirmationWindow,
   type BlockDoc,
   type ContractCreation,
+  type RawReceipt,
   type TransactionDoc,
 } from '../lib/sync';
 import { firstMissingBlock, rewindRangeScans } from '../lib/sync/range-scan';
@@ -59,10 +62,43 @@ const initDB = async () => {
     // Create any schema-declared index that is still missing (never drops, never throws)
     await ensureIndexesOnStartup('sync');
   } catch (error) {
-    console.error('❌ Failed to connect to database:', error);
-    process.exit(1);
+    console.error('❌ Failed to connect to database:', reason(error));
+    throw error; // main() decides: wait and try again, or the worker starts the job again
   }
 };
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The short form of an error (viem's message also carries the URL and the request body). */
+function reason(error: unknown): string {
+  if (error instanceof Error) {
+    return (error as Error & { shortMessage?: string }).shortMessage || error.message;
+  }
+  return String(error);
+}
+
+/**
+ * Runs `task` until it completes, pausing between failed attempts (doubling up to `maxPauseMs`).
+ * For the steps of the start that need the node: the worker starts a job again only when its
+ * start throws, and until 2026-12-13 the listener and the backfill logged one line and stopped
+ * when the node did not answer just then, so the explorer stopped following the chain.
+ */
+async function untilDone(
+  what: string,
+  task: () => Promise<void>,
+  firstPauseMs: number,
+  maxPauseMs: number
+): Promise<void> {
+  for (let pause = firstPauseMs; ; pause = Math.min(pause * 2, maxPauseMs)) {
+    try {
+      await task();
+      return;
+    } catch (error) {
+      console.log(`⏳ ${what} failed: ${reason(error)}; trying again in ${pause / 1000} s`);
+      await sleep(pause);
+    }
+  }
+}
 
 // Add memory monitoring
 const checkMemory = () => {
@@ -146,8 +182,8 @@ if (args.length >= 2 && !isNaN(parseInt(args[0])) && !isNaN(parseInt(args[1]))) 
 
 console.log(`🔌 Connecting to node at ${getProviderUrl()}...`);
 
-// Uncle headers for Block.uncleReward (bulk writers below)
-const uncleNode = createChainNode();
+// Receipts and uncle headers for the bulk writers below
+const chainNode = createChainNode();
 
 /**
  * Write block to database with improved performance
@@ -167,7 +203,7 @@ const writeBlockToDB: WriteBlockToDB = async function (
   }
 
   if (blockData && toNumber(blockData.number) >= 0) {
-    const blockDoc = await attachUncleReward(uncleNode, blockData, normalizeBlock(blockData));
+    const blockDoc = await attachUncleReward(chainNode, blockData, normalizeBlock(blockData));
     self.bulkOps.push(blockDoc);
 
     if (!config.quiet) {
@@ -350,7 +386,8 @@ const listenBlocks = function (): void {
               console.log(`⏳ Block ${height} query timeout, will retry later`);
               await new Promise((resolve) => setTimeout(resolve, 5000));
             } else {
-              console.log(`❌ Error processing block ${height}: ${errorMessage}`);
+              // the height is asked for again on the next poll (nothing of it was written)
+              console.log(`❌ Error processing block ${height}: ${reason(error)}`);
             }
             break;
           }
@@ -368,29 +405,30 @@ const listenBlocks = function (): void {
         );
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      console.log(`Error polling for blocks: ${errorMessage}`);
+      console.log(`Error polling for blocks: ${reason(error)}`);
     } finally {
       isProcessing = false;
     }
   };
 
   // Restore the listener position: saved state or DB head when close to the node head,
-  // otherwise start at the head (prepareSync backfills the gap)
-  (async () => {
-    const head = await node.getBlockNumber();
-    const saved = await loadSyncState();
-    const dbHead = await dbHeadNumber();
-    const candidate = Math.max(saved ?? 0, dbHead ?? 0);
-    lastProcessedBlock = candidate > 0 && head - candidate <= RESUME_WINDOW ? candidate : head;
-    console.log(
-      `🔍 Real-time listener starting from block ${lastProcessedBlock} (head ${head}, saved ${saved ?? '-'}, db ${dbHead ?? '-'}; confirmations=${settings.confirmations}, maxReorgDepth=${settings.maxReorgDepth})`
-    );
-    setInterval(poll, pollInterval);
-  })().catch((err) => {
-    const errorMessage = err instanceof Error ? err.message : String(err);
-    console.log(`Error starting block listener: ${errorMessage}`);
-  });
+  // otherwise start at the head (prepareSync backfills the gap). Tried until the node answers.
+  void untilDone(
+    'Starting the block listener',
+    async () => {
+      const head = await node.getBlockNumber();
+      const saved = await loadSyncState();
+      const dbHead = await dbHeadNumber();
+      const candidate = Math.max(saved ?? 0, dbHead ?? 0);
+      lastProcessedBlock = candidate > 0 && head - candidate <= RESUME_WINDOW ? candidate : head;
+      console.log(
+        `🔍 Real-time listener starting from block ${lastProcessedBlock} (head ${head}, saved ${saved ?? '-'}, db ${dbHead ?? '-'}; confirmations=${settings.confirmations}, maxReorgDepth=${settings.maxReorgDepth})`
+      );
+      setInterval(poll, pollInterval);
+    },
+    5_000,
+    60_000
+  );
 };
 
 /**
@@ -493,49 +531,43 @@ const syncChain = async function (startBlock?: number, endBlock?: number): Promi
       const transactionsToInsert: TransactionDoc[] = [];
 
       for (const { blockNum, blockData } of allBlocksData) {
-        if (blockData) {
-          blocksToInsert.push(
-            await attachUncleReward(uncleNode, blockData, normalizeBlock(blockData))
+        if (!blockData) continue;
+        const txObjects = (
+          Array.isArray(blockData.transactions) ? blockData.transactions : []
+        ).filter((tx: any) => typeof tx === 'object' && tx !== null);
+
+        // Every receipt first (a few at a time): a block whose receipts the node did not answer
+        // for stays out of this pass and is asked for again (fillHistory), instead of being
+        // stored with its transactions' status, gas and created contract missing for good
+        let receipts: Map<string, RawReceipt | null>;
+        try {
+          receipts = await fetchReceipts(
+            chainNode,
+            txObjects.map((tx: any) => toHex(tx.hash))
           );
-
-          // Process transactions if they exist and are detailed
-          if (blockData.transactions && Array.isArray(blockData.transactions)) {
-            // Get transaction receipts in parallel for gas usage and status
-            const receiptPromises = blockData.transactions
-              .filter((tx: any) => typeof tx === 'object' && tx !== null)
-              .map(async (tx: any) => {
-                try {
-                  const receipt = await getClient()
-                    .getTransactionReceipt({ hash: toText(tx.hash) as `0x${string}` })
-                    .catch(() => null);
-                  return { tx, receipt };
-                } catch (error) {
-                  console.log(
-                    `⚠️ Warning: Failed to get receipt for tx ${toText(tx.hash)}: ${error}`
-                  );
-                  return { tx, receipt: null };
-                }
-              });
-
-            const txReceiptPairs = await Promise.all(receiptPromises);
-
-            for (const { tx, receipt } of txReceiptPairs) {
-              transactionsToInsert.push(normalizeTransaction(tx, receipt, blockData));
-
-              // Detect contract creation and auto-register
-              if (receipt && receipt.contractAddress) {
-                const contractAddr = toText(receipt.contractAddress);
-                const creatorAddr = toText(tx.from);
-                const txHash = toText(tx.hash);
-                const blockNum = toNumber(blockData.number);
-
-                // Register contract asynchronously (don't block sync)
-                registerContract(contractAddr, creatorAddr, txHash, blockNum).catch(() => {});
-              }
-            }
-          }
-          processedCount++;
+        } catch (error) {
+          console.log(
+            `⏳ Block ${blockNum}: a receipt could not be read (${reason(error)}); left for the next pass`
+          );
+          continue;
         }
+        blocksToInsert.push(
+          await attachUncleReward(chainNode, blockData, normalizeBlock(blockData))
+        );
+        for (const tx of txObjects) {
+          const receipt = receipts.get(toHex(tx.hash)) ?? null;
+          transactionsToInsert.push(normalizeTransaction(tx, receipt, blockData));
+          // Register a created contract asynchronously (don't block sync)
+          if (receipt?.contractAddress) {
+            registerContract(
+              toText(receipt.contractAddress),
+              toText(tx.from),
+              toText(tx.hash),
+              toNumber(blockData.number)
+            ).catch(() => {});
+          }
+        }
+        processedCount++;
       }
 
       // Upsert transactions (by hash), then blocks (by number). The blocks go in last: a stored
@@ -590,66 +622,71 @@ const syncChain = async function (startBlock?: number, endBlock?: number): Promi
  */
 const fillHistory = async (from: number, to: number): Promise<void> => {
   let pause = 60_000;
+  let previous: number | null = null;
   for (;;) {
     await syncChain(from, to);
     const missing = await firstMissingBlock(from, to);
     if (missing === null) return;
-    pause = missing === from ? Math.min(pause * 2, 600_000) : 60_000;
+    // a minute, doubling up to ten while the same block stays out (until 2026-12-13 the first
+    // pause was already two minutes: the range starts at the missing block, so the "no progress"
+    // test held on the first pass)
+    pause = missing === previous ? Math.min(pause * 2, 600_000) : 60_000;
+    previous = missing;
     console.log(
       `⏳ Block ${missing} is not stored after this pass; trying again in ${pause / 1000} s`
     );
-    await new Promise((resolve) => setTimeout(resolve, pause));
+    await sleep(pause);
     from = missing;
   }
 };
 
-/**
- * Check database and prepare sync
- */
-const prepareSync = async (): Promise<void> => {
-  try {
-    // Find the latest block in database
-    const latestBlockDoc = await Block.findOne({}, { number: 1 })
-      .sort({ number: -1 })
-      .maxTimeMS(60000);
+/** Fill in what is not stored below the node's head. */
+const fillMissingHistory = async (): Promise<void> => {
+  // Find the latest block in database
+  const latestBlockDoc = await Block.findOne({}, { number: 1 })
+    .sort({ number: -1 })
+    .maxTimeMS(60000);
 
-    const nodeLatestBlock = toNumber(await getClient().getBlockNumber());
-    if (latestBlockDoc) {
-      const dbLatestBlock = latestBlockDoc.number;
+  const nodeLatestBlock = toNumber(await getClient().getBlockNumber());
+  if (latestBlockDoc) {
+    const dbLatestBlock = latestBlockDoc.number;
 
-      console.log(`📊 Database latest block: ${dbLatestBlock}`);
-      console.log(`📊 Node latest block: ${nodeLatestBlock}`);
+    console.log(`📊 Database latest block: ${dbLatestBlock}`);
+    console.log(`📊 Node latest block: ${nodeLatestBlock}`);
 
-      // The stored head says nothing about the heights below it. With `syncAll` off there is no
-      // pass over the whole range first, and the listener stores the head while the history is
-      // still being filled in: a backfill that was interrupted then leaves a hole under the head
-      // (this used to continue above the head and never came back for it). With `syncAll` on,
-      // what that pass could not store is picked up here.
-      const hole = await firstMissingBlock(config.startBlock, dbLatestBlock);
-      const from = hole ?? dbLatestBlock + 1;
-      if (from <= nodeLatestBlock) {
-        console.log(
-          hole === null
-            ? `📚 Syncing missing blocks: ${from} to ${nodeLatestBlock}`
-            : `📚 Block ${hole} is not stored: filling in the history from there to ${nodeLatestBlock}`
-        );
-        await fillHistory(from, nodeLatestBlock);
-      } else {
-        console.log('✅ Database is up to date');
-      }
-    } else {
-      console.log('📚 No blocks found in database, starting initial sync...');
-      // Use config values for initial sync
-      await fillHistory(
-        config.startBlock,
-        config.endBlock ? Math.min(config.endBlock, nodeLatestBlock) : nodeLatestBlock
+    // The stored head says nothing about the heights below it. With `syncAll` off there is no
+    // pass over the whole range first, and the listener stores the head while the history is
+    // still being filled in: a backfill that was interrupted then leaves a hole under the head
+    // (this used to continue above the head and never came back for it). With `syncAll` on,
+    // what that pass could not store is picked up here.
+    const hole = await firstMissingBlock(config.startBlock, dbLatestBlock);
+    const from = hole ?? dbLatestBlock + 1;
+    if (from <= nodeLatestBlock) {
+      console.log(
+        hole === null
+          ? `📚 Syncing missing blocks: ${from} to ${nodeLatestBlock}`
+          : `📚 Block ${hole} is not stored: filling in the history from there to ${nodeLatestBlock}`
       );
+      await fillHistory(from, nodeLatestBlock);
+    } else {
+      console.log('✅ Database is up to date');
     }
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.log(`❌ Error in prepareSync: ${errorMessage}`);
+  } else {
+    console.log('📚 No blocks found in database, starting initial sync...');
+    // Use config values for initial sync
+    await fillHistory(
+      config.startBlock,
+      config.endBlock ? Math.min(config.endBlock, nodeLatestBlock) : nodeLatestBlock
+    );
   }
 };
+
+/**
+ * The backfill, tried until it gets through: a start that found the node or the database away
+ * used to log one line and leave the gaps until the next restart.
+ */
+const prepareSync = (): Promise<void> =>
+  untilDone('Preparing the backfill', fillMissingHistory, 60_000, 600_000);
 
 /**
  * Hybrid sync: Catch latest blocks while syncing past blocks
@@ -677,13 +714,16 @@ const main = async (): Promise<void> => {
     // Initialize database connection ONCE (connectDB() resolves MONGODB_URI, lib/db/uri.ts)
     await initDB();
 
-    // Test connection by getting latest block number
-    try {
-      await getClient().getBlockNumber();
-    } catch (connectionError) {
-      console.log('❌ Error: Cannot connect to the node');
-      process.exit(1);
-    }
+    // The node must answer before anything starts: wait for it. Until 2026-12-13 a node away at
+    // this moment ended the worker with every other job in it (process.exit)
+    await untilDone(
+      'Connecting to the node',
+      async () => {
+        await getClient().getBlockNumber({ cacheTime: 0 });
+      },
+      5_000,
+      60_000
+    );
 
     console.log('🔗 Connected to the node successfully');
 
@@ -705,13 +745,12 @@ const main = async (): Promise<void> => {
       console.log(`⌛ Timeout error occurred: ${errorMessage}`);
       console.log('⌛ Waiting 60 seconds before retry...');
       await new Promise((resolve) => setTimeout(resolve, 60000));
-      // Don't exit - let PM2 restart the process
       console.log('🔄 Restarting sync process...');
       return main();
     }
 
-    console.log(`💥 Fatal error: ${errorMessage}`);
-    process.exit(1);
+    // The worker starts the job again after a pause; `npm run sync` exits with 1 (below)
+    throw error;
   }
 };
 
@@ -738,5 +777,8 @@ if (require.main === module) {
     await flushPendingWrites();
     process.exit(0);
   });
-  main();
+  main().catch((error) => {
+    console.log(`💥 Fatal error: ${reason(error)}`);
+    process.exit(1);
+  });
 }

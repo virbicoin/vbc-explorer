@@ -22,6 +22,7 @@ import {
   TRANSFER_SINGLE_TOPIC,
   erc1155Balances,
   erc1155TransfersFromLog,
+  firstBlockByEmitter,
   syncErc1155Range,
   syncErc1155ToConfirmedHead,
   type Erc1155Node,
@@ -195,6 +196,24 @@ describe('erc1155Balances', () => {
     expect([...balances.keys()].sort()).toEqual([ALICE, BOB].sort());
     expect([...balances.get(ALICE)!]).toEqual([['1', 7n]]);
     expect([...balances.get(BOB)!]).toEqual([['2', 1n]]);
+  });
+});
+
+describe('firstBlockByEmitter', () => {
+  it('finds the first block of each contract, also among 200,000 logs of one contract', () => {
+    // until 2026-12-13 Math.min(...heights) threw a RangeError for a range this busy
+    const busy = '0x' + 'AB'.repeat(20);
+    const quiet = '0x' + 'cd'.repeat(20);
+    const logs = Array.from({ length: 200_000 }, (_, i) => ({
+      address: busy,
+      blockNumber: toHex(1_000_000 - i),
+    }));
+    logs.splice(5, 0, { address: quiet, blockNumber: toHex(950_000) });
+    const first = firstBlockByEmitter(logs);
+    expect([...first]).toEqual([
+      [busy.toLowerCase(), 1_000_000 - 199_999],
+      [quiet, 950_000],
+    ]);
   });
 });
 

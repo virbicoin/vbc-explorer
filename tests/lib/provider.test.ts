@@ -6,7 +6,13 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodeAbiParameters, parseAbiParameters, toFunctionSelector } from 'viem';
-import { callContract, nodeGaveNoAnswer, nodeIsAway, resetClient } from '@/lib/web3/provider';
+import {
+  callContract,
+  getClient,
+  nodeGaveNoAnswer,
+  nodeIsAway,
+  resetClient,
+} from '@/lib/web3/provider';
 
 // viem decodes addresses with checksum capitals; callContract() gives them back in lower case
 const TOKEN0 = '0xabcdef0123456789abcdef0123456789abcdef01';
@@ -125,6 +131,19 @@ describe('nodeGaveNoAnswer and nodeIsAway', () => {
       const call = await failure('name');
       expect(nodeGaveNoAnswer(call)).toBe(true);
       expect(await nodeIsAway(call)).toBe(false);
+    } finally {
+      mode = 'up';
+    }
+  }, 60_000);
+
+  it('see a node that has just gone away as away, though it answered a block number a moment ago', async () => {
+    // viem keeps a block number for 4 s: until 2026-12-13 nodeIsAway() read that copy and
+    // blamed the contract for a call the node never answered
+    try {
+      expect(await getClient().getBlockNumber()).toBe(16n);
+      mode = 'down';
+      const away = await failure('name');
+      expect(await nodeIsAway(away)).toBe(true);
     } finally {
       mode = 'up';
     }

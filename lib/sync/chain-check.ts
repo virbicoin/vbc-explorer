@@ -376,7 +376,8 @@ export async function fillReceiptRoots(
         updateOne: { filter: { number: number; hash: string }; update: object };
       }> = [];
       await mapWithConcurrency(docs, concurrency, async ({ number, hash }) => {
-        const header = await node.getBlockHeader(number);
+        // a header the node does not answer for is counted and left for the next run
+        const header = await node.getBlockHeader(number).catch(() => null);
         if (!header?.receiptsRoot) {
           result.unreadable += 1;
         } else if (toHex(header.hash) !== toHex(hash)) {

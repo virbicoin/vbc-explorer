@@ -27,6 +27,7 @@ import {
   ensureIndexesOnStartup,
   InternalTransaction,
   ScanProgress,
+  Transaction,
 } from '../models/index';
 import { getTraceSourceUrl, getWeb3ProviderURL, readConfig } from '../lib/config';
 import { logger } from '../lib/logger';
@@ -34,6 +35,7 @@ import {
   createTraceSource,
   describeTraceSource,
   indexInternalTransactions,
+  TraceFailedError,
   type IndexRangeFailure,
   type TraceSource,
 } from '../lib/sync/internal-transactions';
@@ -54,8 +56,22 @@ const POLL_MS = 15_000;
 const RETRY_MS = 60_000;
 const IDLE_MS = 60 * 60 * 1000;
 const RANGE_BLOCKS = 20_000;
-/** Cycles a transaction may fail to trace before it is skipped (and recorded). */
+/**
+ * A transaction that cannot be traced is skipped (and recorded) only after it failed this many
+ * cycles, over at least MIN_FAILING_MS, while the node still traces the stored transaction next
+ * to it. Until 2026-12-13 three quick cycles were enough (about 30 s), so a node that restarted
+ * or fell behind cost transactions their internal transactions; and a node that cannot trace at
+ * all (no state for old blocks, traces turned on late) would have had every transaction skipped.
+ */
 const MAX_ATTEMPTS = 3;
+const MIN_FAILING_MS = 10 * 60 * 1000;
+
+/** The failed attempts of a transaction, and since when it has been failing. */
+export interface TraceAttempts {
+  blockNumber: number;
+  count: number;
+  since: number;
+}
 
 export interface IndexToHeadResult {
   ranges: number;
@@ -73,7 +89,9 @@ export interface IndexToHeadOptions {
   firstBlock?: number;
   concurrency?: number;
   /** Failed attempts per transaction hash, kept across runs by the caller. */
-  attempts?: Map<string, number>;
+  attempts?: Map<string, TraceAttempts>;
+  /** The clock (tests). */
+  now?: () => number;
   /** Called for every contract a contract created (best effort). */
   onContractCreated?: (created: {
     address: string;
@@ -86,6 +104,40 @@ export interface IndexToHeadOptions {
 }
 
 /**
+ * True when the node traces the stored transaction nearest below `blockNumber` (above it when
+ * there is none below) that was not given up on: the node can trace transactions of that age,
+ * so the failing one is the problem. Errors other than a failed trace are thrown.
+ */
+async function nodeTracesNeighbour(
+  source: TraceSource,
+  blockNumber: number,
+  skipped: ReadonlySet<string>
+): Promise<boolean> {
+  const nearest = async (below: boolean) => {
+    const rows = await Transaction.collection
+      .find(
+        { blockNumber: below ? { $lt: blockNumber } : { $gt: blockNumber } },
+        { projection: { hash: 1, _id: 0 } }
+      )
+      .sort(
+        below ? { blockNumber: -1, transactionIndex: -1 } : { blockNumber: 1, transactionIndex: 1 }
+      )
+      .limit(20)
+      .toArray();
+    return rows.map((row) => String(row.hash).toLowerCase()).find((hash) => !skipped.has(hash));
+  };
+  const neighbour = (await nearest(true)) ?? (await nearest(false));
+  if (!neighbour) return false;
+  try {
+    const traces = await source.traceTransaction(neighbour);
+    return Boolean(traces && traces.length > 0);
+  } catch (error) {
+    if (error instanceof TraceFailedError) return false;
+    throw error;
+  }
+}
+
+/**
  * Index every stored transaction up to the confirmed head
  * (stored head − confirmations − 1), and not past a block that is not stored yet (a backfill
  * under way). Connection errors are thrown.
@@ -94,7 +146,8 @@ export async function indexToConfirmedHead(
   source: TraceSource,
   options: IndexToHeadOptions
 ): Promise<IndexToHeadResult> {
-  const attempts = options.attempts ?? new Map<string, number>();
+  const attempts = options.attempts ?? new Map<string, TraceAttempts>();
+  const now = options.now ?? Date.now;
   const skipped = await loadSkipped(SCAN);
   const total: IndexToHeadResult = {
     ranges: 0,
@@ -146,21 +199,40 @@ export async function indexToConfirmedHead(
     total.internalTransactions += result.internalTransactions;
     total.createdContracts += result.createdContracts.length;
     total.lastScannedBlock = Math.max(result.committedTo, state.lastScannedBlock);
+    // a failing transaction whose block is now committed was traced after all: if it fails
+    // again (after a reorganisation), it counts from the start
+    for (const [hash, entry] of attempts) {
+      if (entry.blockNumber <= result.committedTo) attempts.delete(hash);
+    }
 
     if (result.failure) {
-      const { transactionHash } = result.failure;
-      const count = (attempts.get(transactionHash) ?? 0) + 1;
-      if (count >= MAX_ATTEMPTS) {
-        await recordSkipped(SCAN, result.failure);
-        skipped.add(transactionHash);
-        attempts.delete(transactionHash);
-        continue;
+      const { transactionHash, blockNumber } = result.failure;
+      const previous = attempts.get(transactionHash);
+      const entry = {
+        blockNumber,
+        count: (previous?.count ?? 0) + 1,
+        since: previous?.since ?? now(),
+      };
+      attempts.set(transactionHash, entry);
+      if (entry.count >= MAX_ATTEMPTS && now() - entry.since >= MIN_FAILING_MS) {
+        if (await nodeTracesNeighbour(source, blockNumber, skipped)) {
+          await recordSkipped(SCAN, result.failure);
+          skipped.add(transactionHash);
+          attempts.delete(transactionHash);
+          continue;
+        }
+        // the node does not trace its neighbour either: the node is the problem; ask again later
+        entry.since = now();
+        logger.warn(
+          'Internal transactions: the node does not trace the transactions next to this one either; not skipping it',
+          { ...result.failure, attempts: entry.count }
+        );
+      } else if (entry.count <= MAX_ATTEMPTS) {
+        logger.warn('Internal transactions: could not trace a transaction; retrying later', {
+          ...result.failure,
+          attempt: entry.count,
+        });
       }
-      attempts.set(transactionHash, count);
-      logger.warn('Internal transactions: could not trace a transaction; retrying later', {
-        ...result.failure,
-        attempt: count,
-      });
       total.pending = result.failure;
       break;
     }
@@ -248,7 +320,7 @@ Internal transaction indexer
   const { confirmations } = resolveSyncSettings(config.sync);
   const concurrency = Number(config.traces?.concurrency) || 4;
   const once = args.includes('--once');
-  const attempts = new Map<string, number>();
+  const attempts = new Map<string, TraceAttempts>();
   const onContractCreated = contractRegistrar();
 
   for (;;) {

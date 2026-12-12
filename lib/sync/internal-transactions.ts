@@ -294,9 +294,46 @@ export function isMethodMissing(error: unknown): boolean {
 // Trace source
 
 export interface TraceSource {
-  /** The trace of a transaction; null or [] when the node does not know it. */
+  /**
+   * The trace of a transaction; null or [] when the node does not know it. Throws
+   * TraceFailedError when the node cannot trace this one transaction; any other error means the
+   * node could not be reached.
+   */
   traceTransaction(hash: string): Promise<ParityTrace[] | null>;
   close(): void;
+}
+
+/**
+ * The node could not trace this transaction: it answered with an error (Geth's tracer limit,
+ * a transaction it does not know), or it kept the trace past the time limit while it answers
+ * other requests. The indexer counts it against the transaction and skips it after a while;
+ * until 2026-12-13 it was taken for a connection error, and one transaction too heavy to trace
+ * held the indexer at its range for good.
+ */
+export class TraceFailedError extends Error {
+  override name = 'TraceFailedError';
+}
+
+type ErrorLink = { name?: unknown; code?: unknown; details?: unknown; cause?: unknown };
+
+/** The node's JSON-RPC error inside a viem error (so the request reached the node), or null. */
+function nodeAnswer(error: unknown): { code: unknown; message: string } | null {
+  let link = error as ErrorLink | undefined;
+  for (let depth = 0; link && depth < 10; depth++, link = link.cause as ErrorLink | undefined) {
+    // viem's transports (http, ipc, ws) make this from an answer that carries an error
+    if (link.name === 'RpcRequestError') {
+      return { code: link.code, message: typeof link.details === 'string' ? link.details : '' };
+    }
+  }
+  return null;
+}
+
+function isTimeout(error: unknown): boolean {
+  let link = error as ErrorLink | undefined;
+  for (let depth = 0; link && depth < 10; depth++, link = link.cause as ErrorLink | undefined) {
+    if (link.name === 'TimeoutError') return true;
+  }
+  return false;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -317,7 +354,11 @@ export function describeTraceSource(url: string): string {
   return `ipc ${url.replace(/^ipc:\/\//i, '')}`;
 }
 
-/** A trace source over the node's IPC socket or JSON-RPC URL (reconnects after a failure). */
+/**
+ * A trace source over the node's IPC socket or JSON-RPC URL. The socket is closed (and opened
+ * again by the next call) only when the node could not be reached: an error the node answered,
+ * or a trace that ran out of time while the node answers, leaves the other calls on it alone.
+ */
 export function createTraceSource(url: string, timeoutMs = DEFAULT_TIMEOUT_MS): TraceSource {
   // one request per call and no retries: the indexer decides what a failure means
   const options = { timeout: timeoutMs, retryCount: 0 };
@@ -339,6 +380,11 @@ export function createTraceSource(url: string, timeoutMs = DEFAULT_TIMEOUT_MS): 
   let flavor: 'parity' | 'geth' | null = null;
   const send = (method: string, params: unknown[]) =>
     client.request({ method, params } as never) as Promise<unknown>;
+  const answers = () =>
+    send('eth_blockNumber', []).then(
+      () => true,
+      () => false
+    );
   return {
     async traceTransaction(hash) {
       try {
@@ -357,10 +403,13 @@ export function createTraceSource(url: string, timeoutMs = DEFAULT_TIMEOUT_MS): 
         // callTracer names neither the transaction nor its block; the indexer checks both
         // (a trace of another transaction, or of a block that was reorganised away, is not
         // stored), so they come from the node's view of the transaction
+        // the tracer's own limit ends before ours: a trace too heavy for the node then comes
+        // back as the node's error instead of a timeout of this client
+        const tracerSeconds = Math.max(1, Math.ceil(timeoutMs / 1000) - 5);
         const [tree, tx] = (await Promise.all([
           send('debug_traceTransaction', [
             hash,
-            { tracer: 'callTracer', timeout: `${Math.ceil(timeoutMs / 1000)}s` },
+            { tracer: 'callTracer', timeout: `${tracerSeconds}s` },
           ]),
           send('eth_getTransactionByHash', [hash]),
         ])) as [
@@ -381,6 +430,22 @@ export function createTraceSource(url: string, timeoutMs = DEFAULT_TIMEOUT_MS): 
         };
         return parityTracesFromGethCallTrace(tree).map((frame) => ({ ...frame, ...located }));
       } catch (error) {
+        // The node answered for this transaction: the connection is fine (closing it here cut
+        // the traces of the other transactions in flight on it as well). A missing method is
+        // the node's set-up, not this transaction: it stays an error that stops the indexer.
+        const answer = nodeAnswer(error);
+        if (answer && !isMethodMissing(error)) {
+          const text = answer.message.slice(0, 200);
+          throw new TraceFailedError(
+            `the node could not trace it (${String(answer.code)}: ${text})`
+          );
+        }
+        // No answer in time, while the node answers a block number: the trace is the problem
+        if (isTimeout(error) && (await answers())) {
+          throw new TraceFailedError(
+            `no trace within ${timeoutMs / 1000} s, while the node answers other requests`
+          );
+        }
         close(); // the next call opens a new connection
         throw error;
       }
@@ -427,8 +492,9 @@ export interface IndexRangeResult {
 /**
  * Trace the stored transactions of blocks [from, to] and replace the range's
  * internal transactions. Only whole blocks below the first transaction that
- * cannot be traced (unknown to the node, or traced in another block than the
- * stored one) are written. Connection errors are thrown.
+ * cannot be traced (unknown to the node, an error or no answer for this one
+ * transaction: TraceFailedError, or traced in another block than the stored one)
+ * are written. Other errors (the node could not be reached) are thrown.
  */
 export async function indexInternalTransactions(
   source: TraceSource,
@@ -464,7 +530,14 @@ export async function indexInternalTransactions(
         traced.set(hash, []);
         continue;
       }
-      const traces = await source.traceTransaction(hash);
+      let traces: ParityTrace[] | null;
+      try {
+        traces = await source.traceTransaction(hash);
+      } catch (error) {
+        if (!(error instanceof TraceFailedError)) throw error; // the node is away
+        fail(row, error.message);
+        continue;
+      }
       if (!traces || traces.length === 0) {
         fail(row, 'the node has no trace for this transaction');
         continue;

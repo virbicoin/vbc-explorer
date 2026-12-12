@@ -70,13 +70,17 @@ export interface RawReceipt {
   contractAddress?: unknown;
 }
 
-/** What the sync code needs from a node. `tools/sync.ts` adapts web3; tests use a fake. */
+/**
+ * What the sync code needs from a node (chain-node.ts over viem; tests use a fake). null means
+ * the node answered that it has no such object; a request that got no answer throws.
+ */
 export interface ChainNode {
   getBlockNumber(): Promise<number>;
   /** Full block with transaction objects, or null when the node has no block at that height. */
   getBlock(height: number): Promise<RawBlock | null>;
   /** Header only (hash / parentHash), or null. */
   getBlockHeader(height: number): Promise<RawBlockHeader | null>;
+  /** null when the node does not know the transaction (a node that indexes recent ones only). */
   getTransactionReceipt(hash: string): Promise<RawReceipt | null>;
   /** Uncle `index` of the block with hash `blockHash`, or null. */
   getUncle(blockHash: string, index: number): Promise<RawUncle | null>;

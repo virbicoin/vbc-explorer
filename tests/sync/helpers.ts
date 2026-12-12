@@ -89,6 +89,11 @@ export class FakeNode implements ChainNode {
   headerCalls = 0;
   uncleCalls = 0;
   failUncleLookups = false;
+  /** Receipt and header lookups that get no answer (the node restarting). */
+  failReceipts = false;
+  failHeaders = false;
+  /** Transactions the node does not know (their receipt is null). */
+  unknownReceipts = new Set<string>();
   constructor(chain: TestBlock[]) {
     for (const b of chain) this.blocks.set(b.number, b);
   }
@@ -105,6 +110,7 @@ export class FakeNode implements ChainNode {
   }
   async getBlockHeader(height: number) {
     this.headerCalls += 1;
+    if (this.failHeaders) throw new Error('node unavailable');
     const b = this.blocks.get(height);
     if (!b) return null;
     return {
@@ -115,6 +121,8 @@ export class FakeNode implements ChainNode {
     };
   }
   async getTransactionReceipt(hash: string) {
+    if (this.failReceipts) throw new Error('node unavailable');
+    if (this.unknownReceipts.has(hash)) return null;
     return this.receipts.get(hash) ?? { status: 1, gasUsed: 21000, contractAddress: null };
   }
 }

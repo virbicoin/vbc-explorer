@@ -300,6 +300,24 @@ export async function refreshErc1155Holders(tokenAddress: string): Promise<numbe
   return totals.length;
 }
 
+/**
+ * The first block each contract emitted one of `logs` in (lower case addresses, in the order the
+ * contracts first appear). One pass: until 2026-12-13 this was Math.min(...heights) per contract,
+ * which throws a RangeError past about 100,000 logs of one contract in a range.
+ */
+export function firstBlockByEmitter(
+  logs: ReadonlyArray<Pick<RawLog, 'address' | 'blockNumber'>>
+): Map<string, number> {
+  const firstBlockOf = new Map<string, number>();
+  for (const log of logs) {
+    const address = log.address.toLowerCase();
+    const height = toInt(log.blockNumber);
+    const first = firstBlockOf.get(address);
+    if (first === undefined || height < first) firstBlockOf.set(address, height);
+  }
+  return firstBlockOf;
+}
+
 export interface Erc1155RangeResult {
   from: number;
   to: number;
@@ -323,7 +341,8 @@ export async function syncErc1155Range(
   const logs = (
     await node.getLogs(from, to, [[TRANSFER_SINGLE_TOPIC, TRANSFER_BATCH_TOPIC]])
   ).filter((log) => !log.removed);
-  const emitters = [...new Set(logs.map((log) => log.address.toLowerCase()))];
+  const firstBlockOf = firstBlockByEmitter(logs);
+  const emitters = [...firstBlockOf.keys()];
 
   const known = (
     emitters.length > 0
@@ -342,12 +361,7 @@ export async function syncErc1155Range(
       continue;
     }
     if (await isErc1155Contract(node, address)) {
-      const firstBlock = Math.min(
-        ...logs
-          .filter((log) => log.address.toLowerCase() === address)
-          .map((log) => toInt(log.blockNumber))
-      );
-      await registerErc1155Token(node, address, firstBlock);
+      await registerErc1155Token(node, address, firstBlockOf.get(address) as number);
       registered.push(address);
       accepted.add(address);
     }

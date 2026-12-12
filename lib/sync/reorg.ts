@@ -136,7 +136,13 @@ export async function upsertTransactions(docs: TransactionDoc[]): Promise<number
   return result.upsertedCount + result.modifiedCount;
 }
 
-/** Receipts for a block's transactions (null for failed lookups), fetched in small parallel chunks. */
+/**
+ * Receipts for a block's transactions, fetched in small parallel chunks. null for a transaction
+ * the node does not know (stored as status unknown). A lookup that got no answer throws, so that
+ * the block is not stored and is asked for again: until 2026-12-13 it became null too, and a
+ * node restart in the middle of a block left its transactions without status, gas or created
+ * contract for good.
+ */
 export async function fetchReceipts(
   node: ChainNode,
   hashes: string[]
@@ -144,19 +150,7 @@ export async function fetchReceipts(
   const receipts = new Map<string, RawReceipt | null>();
   for (let i = 0; i < hashes.length; i += RECEIPT_CONCURRENCY) {
     const chunk = hashes.slice(i, i + RECEIPT_CONCURRENCY);
-    const results = await Promise.all(
-      chunk.map(async (hash) => {
-        try {
-          return await node.getTransactionReceipt(hash);
-        } catch (error) {
-          logger.warn('Receipt lookup failed', {
-            hash,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          return null;
-        }
-      })
-    );
+    const results = await Promise.all(chunk.map((hash) => node.getTransactionReceipt(hash)));
     chunk.forEach((hash, index) => receipts.set(hash, results[index]));
   }
   return receipts;
@@ -240,8 +234,10 @@ export async function replaceBlock(
     };
   }
 
-  // Before any delete: a failed uncle lookup must not leave the height half replaced.
+  // Everything the node has to say comes before any delete: a failed uncle or receipt lookup
+  // must not leave the height half replaced (the orphan without its transactions).
   const uncleReward = await fetchUncleReward(node, nodeBlock);
+  const { block, transactions } = await buildBlockDocuments(node, nodeBlock, deps);
 
   let deletedTransactions = 0;
   let deletedTokenTransfers = 0;
@@ -285,7 +281,6 @@ export async function replaceBlock(
     );
   }
 
-  const { block, transactions } = await buildBlockDocuments(node, nodeBlock, deps);
   if (uncleReward !== undefined) block.uncleReward = uncleReward;
   // The block goes in last: a stored block says that its transactions are stored. Written first,
   // a failure between the two writes left the block without them, and the next attempt found the
@@ -393,7 +388,10 @@ export async function handleReorg(
   const replaced: number[] = [];
   for (let h = ancestor + 1; h <= fromHeight; h++) {
     const nodeBlock = await node.getBlock(h);
-    if (!nodeBlock) break;
+    // The node moved under us (its own reorganisation): the caller tries the height again. This
+    // used to stop here and still report the reorganisation as resolved.
+    if (!nodeBlock)
+      throw new Error(`the node has no block ${h} while replacing ${ancestor + 1}..${fromHeight}`);
     const result = await replaceBlock(node, h, nodeBlock, deps);
     if (result.replaced) replaced.push(h);
   }

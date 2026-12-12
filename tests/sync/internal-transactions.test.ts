@@ -22,6 +22,7 @@ import {
   parityTracesFromGethCallTrace,
   createTraceSource,
   isMethodMissing,
+  TraceFailedError,
   type GethCallFrame,
 } from '@/lib/sync/internal-transactions';
 import {
@@ -35,7 +36,7 @@ import {
   rewindRangeScans,
   storedRange,
 } from '@/lib/sync/range-scan';
-import { indexToConfirmedHead } from '../../tools/internal-txs';
+import { indexToConfirmedHead, type TraceAttempts } from '../../tools/internal-txs';
 
 interface Fixture {
   transaction: {
@@ -76,6 +77,8 @@ class FakeTraceSource implements TraceSource {
   traces = new Map<string, ParityTrace[]>();
   calls = 0;
   failWith: Error | null = null;
+  /** Transactions the node answers with an error (Geth's tracer limit, for one). */
+  cannotTrace = new Set<string>();
   constructor() {
     for (const name of NAMES)
       this.traces.set(fixtures[name].transaction.hash, fixtures[name].traces);
@@ -93,6 +96,9 @@ class FakeTraceSource implements TraceSource {
   async traceTransaction(hash: string) {
     this.calls++;
     if (this.failWith) throw this.failWith;
+    if (this.cannotTrace.has(hash)) {
+      throw new TraceFailedError('the node could not trace it (-32000: execution timeout)');
+    }
     return this.traces.get(hash) ?? [];
   }
   close() {}
@@ -352,6 +358,22 @@ describe('indexInternalTransactions', () => {
     await expect(indexInternalTransactions(source, 0, 2_000_000)).rejects.toThrow('ENOENT');
     expect(await InternalTransaction.countDocuments({})).toBe(0);
   });
+
+  it('counts a transaction the node could not trace against it, and writes the blocks below', async () => {
+    // until 2026-12-13 the error went past the failure count: the indexer stopped at the range
+    // and tried it again every minute, for good
+    await seedTransactions();
+    const source = new FakeTraceSource();
+    source.cannotTrace.add(swap.transaction.hash);
+    const result = await indexInternalTransactions(source, 0, 2_000_000);
+    expect(result.failure).toMatchObject({
+      blockNumber: 1213899,
+      transactionHash: swap.transaction.hash,
+    });
+    expect(result.failure?.reason).toContain('execution timeout');
+    expect(result.committedTo).toBe(1213898);
+    expect(await InternalTransaction.countDocuments({})).toBe(1 + 3 + 2);
+  });
 });
 
 describe('range scan marker', () => {
@@ -449,26 +471,85 @@ describe('indexToConfirmedHead (tools/internal-txs.ts)', () => {
     expect(again.ranges).toBe(0);
   });
 
-  it('retries a transaction it cannot trace and skips it after three runs', async () => {
+  const MINUTE = 60_000;
+
+  it('skips a transaction it cannot trace only after ten minutes of failing', async () => {
+    // until 2026-12-13 three runs (about 30 s) were enough: a node that restarted for longer
+    // cost transactions their internal transactions
     const source = new FakeTraceSource();
     source.traces.delete(swap.transaction.hash);
-    const attempts = new Map<string, number>();
-    const options = { confirmations: CONFIRMATIONS, attempts };
+    let clock = 0;
+    const attempts = new Map<string, TraceAttempts>();
+    const options = { confirmations: CONFIRMATIONS, attempts, now: () => clock };
 
-    const first = await indexToConfirmedHead(source, options);
-    expect(first.pending?.transactionHash).toBe(swap.transaction.hash);
-    expect(first.lastScannedBlock).toBe(heightOf(swap.transaction.blockNumber) - 1);
-    const second = await indexToConfirmedHead(source, options);
-    expect(second.pending?.transactionHash).toBe(swap.transaction.hash);
+    for (let run = 0; run < 3; run++) {
+      const result = await indexToConfirmedHead(source, options);
+      expect(result.pending?.transactionHash).toBe(swap.transaction.hash);
+      expect(result.lastScannedBlock).toBe(heightOf(swap.transaction.blockNumber) - 1);
+      clock += 15_000;
+    }
+    expect([...(await loadSkipped('internal-transactions'))]).toEqual([]);
 
-    const third = await indexToConfirmedHead(source, options);
-    expect(third.pending).toBeNull();
-    expect(third.lastScannedBlock).toBe(HEAD - CONFIRMATIONS - 1);
+    clock = 10 * MINUTE;
+    const later = await indexToConfirmedHead(source, options);
+    expect(later.pending).toBeNull();
+    expect(later.lastScannedBlock).toBe(HEAD - CONFIRMATIONS - 1);
     expect([...(await loadSkipped('internal-transactions'))]).toEqual([swap.transaction.hash]);
     expect(
       await InternalTransaction.countDocuments({ transactionHash: swap.transaction.hash })
     ).toBe(0);
     expect(await InternalTransaction.countDocuments({})).toBe(19 - 12);
+    expect(attempts.size).toBe(0);
+  });
+
+  it('does not skip a transaction while the node cannot trace the one before it either', async () => {
+    // a node without the state of old blocks (or with traces turned on late) fails every old
+    // transaction: none of them is skipped, the indexer waits for the node
+    const source = new FakeTraceSource();
+    source.cannotTrace.add(swap.transaction.hash);
+    let clock = 0;
+    const attempts = new Map<string, TraceAttempts>();
+    const options = { confirmations: CONFIRMATIONS, attempts, now: () => clock };
+    const swapHeight = heightOf(swap.transaction.blockNumber);
+    expect((await indexToConfirmedHead(source, options)).lastScannedBlock).toBe(swapHeight - 1);
+    const below = (await Transaction.findOne({ blockNumber: { $lt: swapHeight } })
+      .sort({ blockNumber: -1 })
+      .lean()) as { hash: string };
+    source.cannotTrace.add(below.hash);
+
+    for (const minutes of [1, 2, 10]) {
+      clock = minutes * MINUTE;
+      expect((await indexToConfirmedHead(source, options)).pending?.transactionHash).toBe(
+        swap.transaction.hash
+      );
+    }
+    expect([...(await loadSkipped('internal-transactions'))]).toEqual([]);
+
+    // the node traces the one before again: the next decision comes ten minutes after the last
+    source.cannotTrace.delete(below.hash);
+    clock = 15 * MINUTE;
+    expect((await indexToConfirmedHead(source, options)).pending?.transactionHash).toBe(
+      swap.transaction.hash
+    );
+    clock = 20 * MINUTE;
+    const later = await indexToConfirmedHead(source, options);
+    expect(later.pending).toBeNull();
+    expect([...(await loadSkipped('internal-transactions'))]).toEqual([swap.transaction.hash]);
+  });
+
+  it('forgets the failures of a transaction once it was traced', async () => {
+    const source = new FakeTraceSource();
+    source.cannotTrace.add(swap.transaction.hash);
+    const attempts = new Map<string, TraceAttempts>();
+    const options = { confirmations: CONFIRMATIONS, attempts, now: () => 0 };
+    await indexToConfirmedHead(source, options);
+    expect(attempts.get(swap.transaction.hash)).toMatchObject({ count: 1, since: 0 });
+
+    source.cannotTrace.delete(swap.transaction.hash);
+    const result = await indexToConfirmedHead(source, options);
+    expect(result.pending).toBeNull();
+    expect(attempts.size).toBe(0);
+    expect(await InternalTransaction.countDocuments({})).toBe(19);
   });
 
   it('stays below a block that is not stored, and reads on when the history is filled in', async () => {
@@ -838,5 +919,174 @@ describe('Geth call traces', () => {
       isMethodMissing(new Error('the method trace_transaction does not exist/is not available'))
     ).toBe(true);
     expect(isMethodMissing(new Error('execution timeout'))).toBe(false);
+  });
+});
+
+describe('createTraceSource: what a failure means', () => {
+  type Reply = { result?: unknown; error?: { code: number; message: string } } | undefined;
+  const HASH = '0x' + 'a'.repeat(64);
+  const FRAMES = [{ type: 'call', traceAddress: [], transactionHash: HASH }];
+
+  /** A JSON-RPC node over HTTP; `answer` gives the reply to a call, undefined for none. */
+  async function httpNode(answer: (method: string, params: unknown[]) => Reply) {
+    const server = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => {
+        const call = JSON.parse(raw) as { id: number; method: string; params?: unknown[] };
+        const reply = answer(call.method, call.params ?? []);
+        if (!reply) return; // no answer: the client runs out of time
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: call.id, ...reply }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return {
+      url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      close: async () => {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+      },
+    };
+  }
+
+  const failureOf = (promise: Promise<unknown>) =>
+    promise.then(
+      () => {
+        throw new Error('the trace did not fail');
+      },
+      (error: unknown) => error as Error
+    );
+
+  it('counts an error the node answered against the transaction', async () => {
+    const node = await httpNode(() => ({ error: { code: -32000, message: 'execution timeout' } }));
+    const source = createTraceSource(node.url);
+    try {
+      const error = await failureOf(source.traceTransaction(HASH));
+      expect(error).toBeInstanceOf(TraceFailedError);
+      expect(error.message).toBe('the node could not trace it (-32000: execution timeout)');
+    } finally {
+      await node.close();
+    }
+  });
+
+  it('counts a trace that runs out of time while the node answers other requests', async () => {
+    const node = await httpNode((method) =>
+      method === 'eth_blockNumber' ? { result: '0x10' } : undefined
+    );
+    const source = createTraceSource(node.url, 300);
+    try {
+      const error = await failureOf(source.traceTransaction(HASH));
+      expect(error).toBeInstanceOf(TraceFailedError);
+      expect(error.message).toContain('while the node answers other requests');
+    } finally {
+      await node.close();
+    }
+  });
+
+  it('takes no answer at all, or a refused connection, for the node being away', async () => {
+    const silent = await httpNode(() => undefined);
+    const source = createTraceSource(silent.url, 300);
+    try {
+      const error = await failureOf(source.traceTransaction(HASH));
+      expect(error).not.toBeInstanceOf(TraceFailedError);
+      expect(error.name).toBe('TimeoutError');
+    } finally {
+      await silent.close();
+    }
+
+    const gone = await httpNode(() => undefined);
+    await gone.close(); // nothing listens on the port any more
+    const refused = await failureOf(createTraceSource(gone.url, 1_000).traceTransaction(HASH));
+    expect(refused).not.toBeInstanceOf(TraceFailedError);
+  });
+
+  it('takes a missing IPC socket for the node being away', async () => {
+    // Ovbc serves its trace API over IPC only, and the socket is gone while it restarts
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-ipc-'));
+    const source = createTraceSource(`ipc://${path.join(dir, 'node.ipc')}`, 1_000);
+    try {
+      const error = await failureOf(source.traceTransaction(HASH));
+      expect(error).not.toBeInstanceOf(TraceFailedError);
+    } finally {
+      source.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('takes a node without either trace method for its set-up, not for the transaction', async () => {
+    const node = await httpNode((method) => ({
+      error: { code: -32601, message: `the method ${method} does not exist/is not available` },
+    }));
+    const source = createTraceSource(node.url);
+    try {
+      const error = await failureOf(source.traceTransaction(HASH));
+      expect(error).not.toBeInstanceOf(TraceFailedError);
+      expect(isMethodMissing(error)).toBe(true);
+    } finally {
+      await node.close();
+    }
+  });
+
+  it("ends Geth's tracer before the client stops waiting", async () => {
+    let tracerOptions: unknown = null;
+    const node = await httpNode((method, params) => {
+      if (method === 'trace_transaction') {
+        return { error: { code: -32601, message: 'the method trace_transaction does not exist' } };
+      }
+      if (method === 'debug_traceTransaction') {
+        tracerOptions = params[1];
+        return { result: { type: 'CALL', from: SENDER, to: ROUTER, value: '0x0', gas: '0x0' } };
+      }
+      return { result: { hash: params[0], blockHash: '0x' + '9'.repeat(64), blockNumber: '0x1' } };
+    });
+    const source = createTraceSource(node.url, 10_000);
+    try {
+      expect(await source.traceTransaction(HASH)).toHaveLength(1);
+      // a trace too heavy for the node comes back as the node's error, not as our timeout
+      expect(tracerOptions).toEqual({ tracer: 'callTracer', timeout: '5s' });
+    } finally {
+      await node.close();
+    }
+  });
+
+  it('keeps the IPC connection after an error the node answered', async () => {
+    // until 2026-12-13 any error closed the socket, and with it the traces of the other
+    // transactions in flight on it
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-ipc-'));
+    const socketPath = path.join(dir, 'node.ipc');
+    let connections = 0;
+    let calls = 0;
+    const node = net.createServer((socket) => {
+      connections++;
+      let pending = '';
+      socket.on('data', (chunk) => {
+        pending += chunk;
+        let call: { id: number; method: string };
+        try {
+          call = JSON.parse(pending);
+        } catch {
+          return; // the rest of the request is still on its way
+        }
+        pending = '';
+        calls++;
+        const reply: Reply =
+          calls === 1
+            ? { error: { code: -32000, message: 'execution timeout' } }
+            : { result: FRAMES };
+        socket.write(JSON.stringify({ jsonrpc: '2.0', id: call.id, ...reply }));
+      });
+    });
+    await new Promise<void>((resolve) => node.listen(socketPath, resolve));
+    const source = createTraceSource(`ipc://${socketPath}`);
+    try {
+      expect(await failureOf(source.traceTransaction(HASH))).toBeInstanceOf(TraceFailedError);
+      expect(await source.traceTransaction(HASH)).toEqual(FRAMES);
+      expect(connections).toBe(1);
+    } finally {
+      source.close();
+      await new Promise((resolve) => node.close(resolve));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

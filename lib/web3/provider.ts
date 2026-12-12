@@ -31,9 +31,14 @@ export function resetClient(): void {
   client = null;
 }
 
+/**
+ * True when the node answers a block number now. viem keeps a block number for 4 s by default;
+ * until 2026-12-13 this read that copy, so for up to 4 s after the node went away it still said
+ * "connected" (and nodeIsAway() blamed the contract for a call the node never answered).
+ */
 export async function isNodeConnected(): Promise<boolean> {
   try {
-    await getClient().getBlockNumber();
+    await getClient().getBlockNumber({ cacheTime: 0 });
     return true;
   } catch {
     return false;
