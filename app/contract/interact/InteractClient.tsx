@@ -16,7 +16,7 @@ import {
   useSwitchChain,
   useWalletClient,
 } from 'wagmi';
-import { isAddress, parseUnits, type Abi, type AbiFunction } from 'viem';
+import { formatUnits, isAddress, parseUnits, type Abi, type AbiFunction } from 'viem';
 import { CodeBracketIcon } from '@heroicons/react/24/outline';
 import {
   abiErrors,
@@ -184,13 +184,16 @@ function CalldataBuilder({
  * multisig wallets), and the owner sees what the id stands for before confirming or executing it.
  * A transaction that is not executed yet is also tried from the node, as a call from the wallet
  * contract: such wallets may report a call that failed with an event only, their own transaction
- * succeeding, so the owner is told here when the call would fail.
+ * succeeding, so the owner is told here when the call would fail. When the getter also answers a
+ * `value`, the coins the wallet contract sends with the call are shown: they leave its own balance.
  */
 function QueuedTransaction({ address, abi, id }: { address: `0x${string}`; abi: Abi; id: string }) {
   const client = usePublicClient();
   const [queued, setQueued] = useState<{
     destination: string;
     data: string;
+    /** The coins sent with the call, in the smallest unit (undefined: the getter has no `value`). */
+    value?: bigint;
     executed?: boolean;
     /** Why the call fails when tried now ('' when it succeeds; undefined: not tried). */
     failure?: string;
@@ -230,7 +233,9 @@ function QueuedTransaction({ address, abi, id }: { address: `0x${string}`; abi: 
         const destination = String(at('address'));
         if (!current || /^0x0{40}$/.test(destination)) return;
         const executed = at('bool', 'executed') as boolean | undefined;
-        const found = { destination, data: String(at('bytes')), executed };
+        const sent = at('uint256', 'value');
+        const value = typeof sent === 'bigint' ? sent : undefined;
+        const found = { destination, data: String(at('bytes')), value, executed };
         setQueued(found);
         if (executed !== false) return;
         const failure = await client
@@ -238,7 +243,7 @@ function QueuedTransaction({ address, abi, id }: { address: `0x${string}`; abi: 
             account: address,
             to: destination as `0x${string}`,
             data: found.data as `0x${string}`,
-            value: at('uint256', 'value') as bigint | undefined,
+            value,
           })
           .then(() => '')
           .catch(async (callError) =>
@@ -263,6 +268,18 @@ function QueuedTransaction({ address, abi, id }: { address: `0x${string}`; abi: 
       )}
       : to <span className="font-mono break-all">{queued.destination}</span>
       <CallDescription target={queued.destination} data={queued.data} />
+      {queued.value !== undefined && queued.value > 0n && (
+        <div
+          className={queued.executed ? 'mt-1 text-gray-400' : 'mt-1 text-amber-300'}
+          data-testid="queued-value"
+        >
+          {queued.executed ? 'Sent ' : 'Sends '}
+          <span className="font-mono break-all">
+            {formatUnits(queued.value, getChain().nativeCurrency.decimals)}
+          </span>{' '}
+          {getCurrencySymbol()} from this contract.
+        </div>
+      )}
       {queued.failure !== undefined && (
         <div
           className={queued.failure ? 'mt-1 text-red-400 break-words' : 'mt-1 text-gray-400'}
@@ -752,7 +769,7 @@ export function InteractClient() {
                   )}
                   <Link
                     href={`/address/${contract.address}`}
-                    className="text-blue-400 hover:underline"
+                    className="text-blue-400 hover:underline break-all"
                   >
                     {contract.address}
                   </Link>

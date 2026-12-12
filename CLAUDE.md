@@ -859,6 +859,7 @@ DEX に続いて、DEX 以外で作った値を出していた箇所を直した
 - 入力欄の値は `lib/contract/abi-input.ts` の `parseAbiArgument()` で型に合わせる（address・整数・bool・bytes・string はそのまま、配列とタプルは JSON。範囲外や形の違う値は送らずにその欄の説明を出す）。表示は `formatAbiValue()`（整数は 10 進）
 - **呼び出しデータ（bytes）は、相手が検証済みなら関数の形で見せる**（`describeCalldata()`）: 読み取り結果に address と bytes が並んでいれば「その address への呼び出し」として表示し、address と bytes の両方を引数に取る書き込み（マルチシグの `submitTransaction(destination, value, data)`）では、宛先の関数を選んで bytes を組み立てられる（`encodeCall()`）
 - 古典的なマルチシグの形（`transactions(uint256)` が宛先と呼び出しデータを返す）のコントラクトでは、`transactionId` という名前の引数の欄の下に、その取引が何を呼ぶかと実行済みかを出す（確認・実行の前に中身が分かる）。未実行（`executed` が false）の取引は、ノードで「そのコントラクトから宛先への呼び出し」として試し（`eth_call`、from はそのコントラクト）、通るか・失敗の理由を出す。特定のコントラクトのアドレスや名前はコードに書かない
+- **その取引が送るコインの額も出す**（2026-12-12）: `transactions()` が `value`（uint256）も返し、それが 0 でなければ、「Sends N <記号> from this contract.」（実行済みは「Sent …」）を中身の下に出す（`data-testid="queued-value"`）。この額はマルチシグ自身の手持ちから出ていく。それまでは試す呼び出しにだけ渡して表示しておらず、確認する人は額を見ないまま確認できた。記号と桁数は、値を送る欄と同じ `getCurrencySymbol()` と `getChain().nativeCurrency.decimals`。コントラクト固有の判定（たとえば pause を待ち時間なしで通すかどうか）は画面に持ち込まない
 - **採掘されたら、レシートのイベントを出す**（`describeLog()`。発行元が検証済みならその ABI、このコントラクト自身なら読み込んだ ABI で読む）。「Succeeded」だけで終わらせない: この種のマルチシグの実行は、内側の呼び出しが失敗しても自分の取引は成功し、`ExecutionFailure` のイベントだけで知らせる（ブリッジの MultiSigTimelock の `_execute()` がそう）。頼んだことが行われたかはイベントで分かる
 - リンクで関数と引数を指定できる: `/contract/interact?address=<アドレス>&method=<名前か name(type,…) かセレクタ>&args=<カンマ区切り>`（配列・タプルは指定できない）。**リンクから入った値には、書き込みの関数で注意書きを出す**（信頼されているドメインのリンクで `approve(攻撃者, 無制限)` を入力済みにして開かせる手口があるため。リンクだけで署名までは進まない: ウォレットの接続、Write、ウォレットでの承認が要る）
 - テスト: `tests/contract/abi-input.test.ts`。画面は TK01 で、読み取り専用の代役ウォレット（`eth_sendTransaction` を記録して断る）で確かめる。TK01 には本番と同じマルチシグと金庫の検証済み情報を入れてある（本番の `getsourcecode` の内容を TK01 の `verifysourcecode` に送った）
@@ -877,7 +878,7 @@ DEX に続いて、DEX 以外で作った値を出していた箇所を直した
 - 9ea812b → c8fea5c。スクリプトは TK04 の `/home/aoi/backup/r41-deploy.sh`（前のビルドは `explorer-next-r40-20261201-150151`。この変更は DB に書かないのでダンプは取っていない）。起動から 26 秒で同期が先端に戻り、エラーなし
 - 本番の画面を、ウェブセキュリティを切らないブラウザ（ページから公開 RPC への読み取りは CORS を通る）と、署名しない代役ウォレットで確かめた: 「Verified · MultiSigTimelock」、Read 16・Write 9、未実行の 7〜9 の中身と「Tried now, this call succeeds.」。owner 3 のアドレスでの `confirmTransaction(7)` は、ウォレットにその 1 件だけを頼む。確認済みの owner 2 のアドレスでは「The call reverted: already confirmed」「… not executable」で、ウォレットには何も頼まない
 - e58c378（ウォレットが断ったとき、ウォレットの言った内容を添える。「An unknown RPC error occurred.」だけでは分からなかった）は、同じ日の r42（16:42、承認あり。c8fea5c → d7b9f82、`r42-deploy.sh`、前のビルドは `explorer-next-r41-20261201-164146`）で入った。r42 にはトークンの走査の修正（「トークンのジョブ」の節の「トークンではないと決めるのは、コントラクトが答えたときだけ」）も入っている。反映後、同期は 27 秒で先端に戻り、走査は今までどおり進んだ（本番の Ovbc は revert を JSON-RPC のエラー -32015 で返すので「答えた」と扱われる）
-- ブリッジのマルチシグをこの画面から使う手順は、vbc-bridge の RUNBOOK §12
+- マルチシグをこの画面から使う運用の手順は、そのマルチシグを運用する側が持つ（このリポジトリは公開なので、手順書の置き場所は書かない）
 
 ## 修正（2026-12-01）: 外部レビューの 9 件
 
@@ -1282,7 +1283,7 @@ const total = data.meta?.pagination?.total ?? data.total ?? 0;
 - `optimizationRuns` / `evmVersion` / `license` は 2026-11 までスキーマに無く、保存時に Mongoose が捨てていた。画面の経路は standard JSON でもフォームの optimization を保存していた（本番の standard JSON の 12 件はすべて「無効」と記録、実際は有効）。保存済みのソースが standard JSON の記録は `npm run backfill-verification-settings` でその入力の設定とライセンスを入れられる。単一ファイルの記録は設定が分からないので、getsourcecode の `Runs` は空、v2 の `optimization_runs` / `evm_version` は null のまま（推測で埋めない）
 - ライセンスの読み取りは `spdxLicense()`（standard JSON は各ファイルの本文から読む。JSON の文字列のまま正規表現を当てると `MIT\n//` のように読んでいた）
 - コンストラクター引数は照合していないので保存しない（クライアントの申告値を事実として出さない）
-- VirBiCoin の EVM は Constantinople。検証画面の EVM バージョンには petersburg / constantinople / byzantium も選べる（sugarnft の OsatoNFT は constantinople でコンパイルされている）
+- VirBiCoin の EVM は Constantinople。検証画面の EVM バージョンには petersburg / constantinople / byzantium も選べる（VBC 上の OsatoNFT のコントラクトは constantinople でコンパイルされている）
 
 **対応コンパイラバージョン:**
 - binaries.soliditylang.org の list.json にあるすべてのリリース（0.4 系から最新まで。nightly は不可。`compiler.allowedVersions` で絞れる）。一覧は `GET /api/contract/compiler-versions`
