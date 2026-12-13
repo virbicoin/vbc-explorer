@@ -8,22 +8,30 @@ import type { VerificationOutcome } from '@/lib/contract/verify';
 
 /**
  * Fields of a verification request: multipart form fields (an uploaded file is read as text,
- * as Blockscout clients send the standard JSON input as `files[0]`) or a JSON object.
+ * as Blockscout clients send the standard JSON input as `files[0]`) or a JSON object. Null for a
+ * body that is neither (one that is not JSON at all used to become a server error).
  */
-export async function readVerificationBody(request: NextRequest): Promise<Record<string, string>> {
+export async function readVerificationBody(
+  request: NextRequest
+): Promise<Record<string, string> | null> {
   const fields: Record<string, string> = {};
-  if ((request.headers.get('content-type') || '').includes('multipart/form-data')) {
-    for (const [key, value] of (await request.formData()).entries()) {
-      fields[key] = typeof value === 'string' ? value : await value.text();
+  try {
+    if ((request.headers.get('content-type') || '').includes('multipart/form-data')) {
+      for (const [key, value] of (await request.formData()).entries()) {
+        fields[key] = typeof value === 'string' ? value : await value.text();
+      }
+      return fields;
+    }
+    const body: unknown = await request.json();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+    for (const [key, value] of Object.entries(body)) {
+      if (value === null || value === undefined) continue;
+      fields[key] = typeof value === 'string' ? value : JSON.stringify(value);
     }
     return fields;
+  } catch {
+    return null;
   }
-  const body = (await request.json()) as Record<string, unknown>;
-  for (const [key, value] of Object.entries(body ?? {})) {
-    if (value === null || value === undefined) continue;
-    fields[key] = typeof value === 'string' ? value : JSON.stringify(value);
-  }
-  return fields;
 }
 
 /** A form flag: true for `true` / `1` (JSON booleans arrive here as "true"). */

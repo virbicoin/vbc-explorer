@@ -9,7 +9,20 @@
 
 import { hexToNumber, numberToHex, type Hash } from 'viem';
 import { countAll } from '../../db/count';
-import { connectDB, Block, Transaction, Contract, Market, TokenHolder } from '@/models/index';
+import {
+  connectDB,
+  Block,
+  Transaction,
+  Contract,
+  Log,
+  Market,
+  ScanProgress,
+  TokenHolder,
+  type ILog,
+  type Plain,
+} from '@/models/index';
+import { DEFAULT_MAX_OFFSET } from '@/lib/security/validation';
+import { logger } from '@/lib/logger';
 import { ercTokenType } from '@/lib/api/token-standard';
 import {
   publicClient,
@@ -24,7 +37,8 @@ import {
   confirmations,
 } from './shared';
 import { getUncleRewardWei, minerRewardWei, transactionFeesWei } from '@/lib/reward-schedule';
-import { getRewardSchedule } from '@/lib/config';
+import { getRewardSchedule, readConfig } from '@/lib/config';
+import { skippedHeights, type SkippedTransaction } from '@/lib/sync/range-scan';
 import { calculateTotalSupplyWei } from '@/lib/supply';
 import { chainHasWithdrawals } from '@/lib/api/v2/common';
 import { detectProxy, type ProxyInfo, type ProxyNode } from '@/lib/contract/proxy-detect';
@@ -527,54 +541,69 @@ export async function getEthPrice(format: 'etherscan' | 'blockscout' = 'ethersca
   );
 }
 
-// Get daily transaction count
+/** Longest period one dailytx call counts (a year and a day). */
+const DAILY_TX_MAX_DAYS = 366;
+const DAY_MS = 86_400_000;
+
+/** 00:00 UTC of a YYYY-MM-DD day in ms, or null when the text is not a real day in that form. */
+function utcDayStart(text: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!match) return null;
+  const start = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return new Date(start).toISOString().slice(0, 10) === text ? start : null;
+}
+
+/**
+ * Etherscan `stats/dailytx`: transactions per UTC day from `startdate` through `enddate`
+ * (YYYY-MM-DD, both included; by default the last 30 days and today), at most a year and a day per
+ * call. Counts are kept for a minute.
+ */
 export async function getDailyTx(startdate?: string, enddate?: string, sort = 'asc') {
+  const today = Math.floor(Date.now() / DAY_MS) * DAY_MS;
+  const from = startdate ? utcDayStart(startdate) : today - 30 * DAY_MS;
+  const last = enddate ? utcDayStart(enddate) : today;
+  if (from === null || last === null) {
+    return errorResponse('Invalid startdate or enddate: use YYYY-MM-DD');
+  }
+  if (last < from) return errorResponse('enddate is before startdate');
+  if ((last - from) / DAY_MS + 1 > DAILY_TX_MAX_DAYS) {
+    return errorResponse(`Date range too long: at most ${DAILY_TX_MAX_DAYS} days per call`);
+  }
+  const order: 1 | -1 = sort === 'desc' ? -1 : 1;
   try {
-    await connectDB();
-
-    const now = new Date();
-    const defaultStart = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000); // 30 days ago
-
-    const start = startdate ? new Date(startdate) : defaultStart;
-    const end = enddate ? new Date(enddate) : now;
-
-    const startTs = Math.floor(start.getTime() / 1000);
-    const endTs = Math.floor(end.getTime() / 1000);
-
-    // Aggregate transactions by day
-    const sortValue: 1 | -1 = sort === 'asc' ? 1 : -1;
-    const pipeline = [
-      {
-        $match: {
-          timestamp: { $gte: startTs, $lte: endTs },
-        },
-      },
-      {
-        $group: {
-          _id: {
-            $dateToString: {
-              format: '%Y-%m-%d',
-              date: { $toDate: { $multiply: ['$timestamp', 1000] } },
+    const days = await apiCache.getOrSet(
+      `etherscan:dailytx:${from}:${last}`,
+      async () => {
+        await connectDB();
+        return (await Transaction.aggregate([
+          { $match: { timestamp: { $gte: from / 1000, $lt: (last + DAY_MS) / 1000 } } },
+          {
+            $group: {
+              _id: {
+                $dateToString: {
+                  format: '%Y-%m-%d',
+                  date: { $toDate: { $multiply: ['$timestamp', 1000] } },
+                },
+              },
+              transactionCount: { $sum: 1 },
             },
           },
-          transactionCount: { $sum: 1 },
-        },
+          { $sort: { _id: 1 } },
+        ]).option({ maxTimeMS: 10_000 })) as Array<{ _id: string; transactionCount: number }>;
       },
-      {
-        $sort: { _id: sortValue } as Record<string, 1 | -1>,
-      },
-    ];
-
-    const results = await Transaction.aggregate(pipeline);
-
-    const result = results.map((day: { _id: string; transactionCount: number }) => ({
+      CACHE_TTL.MEDIUM
+    );
+    const rows = days.map((day) => ({
       UTCDate: day._id,
-      unixTimeStamp: String(Math.floor(new Date(day._id).getTime() / 1000)),
+      unixTimeStamp: String(Math.floor(Date.parse(day._id) / 1000)),
       transactionCount: day.transactionCount,
     }));
-
-    return successResponse(result);
+    return successResponse(order === 1 ? rows : [...rows].reverse());
   } catch (error) {
+    // MaxTimeMSExpired: the count is cut off after 10 s
+    if ((error as { code?: number }).code === 50) {
+      return errorResponse('Query timed out: narrow the date range');
+    }
     return errorResponse('Error fetching daily transactions');
   }
 }
@@ -702,14 +731,66 @@ export async function getContractCreation(addresses: string) {
 // ============================================
 
 /** Etherscan returns at most 1000 log records per call. */
-const MAX_LOG_ROWS = 1000;
+export const MAX_LOG_ROWS = 1000;
+/**
+ * Blocks past the log index (scan_progress 'logs') that one getLogs call asks the node for. The
+ * confirmation window and a briefly lagging indexer fit; a whole history does not.
+ */
+export const MAX_NODE_LOG_BLOCKS = 1000;
+/**
+ * How long the index queries of one call (its page reads and counts) may take together, however
+ * often the page is read. The two lookups of the block time and the gas figures get as long each.
+ */
+const LOG_QUERY_MS = 10_000;
+/** What a call is told when the index could not answer within that. */
+const LOG_TIMED_OUT = 'Query timed out: narrow the block range';
+/** How often one call reads its page again when the log index moved under it. */
+const LOG_INDEX_ATTEMPTS = 3;
+/** The wait before the second read; twice that before the third. */
+const LOG_RETRY_PAUSE_MS = 200;
 
-/** Block parameter of eth_getLogs: a tag, or a decimal / hex height as a hex quantity. */
-function logBlockTag(value: string | undefined, fallback: 'earliest' | 'latest'): string | null {
-  if (value === undefined || value === '') return fallback;
-  if (value === 'latest' || value === 'earliest') return value;
-  if (/^\d+$/.test(value) || /^0x[0-9a-fA-F]+$/.test(value)) return numberToHex(BigInt(value));
+/**
+ * A block parameter of getLogs: a height, 'latest' (the node's head), or null when malformed.
+ * 'earliest' is `earliest`, the first block this explorer has.
+ */
+function logBlockParameter(
+  value: string | undefined,
+  fallback: 'earliest' | 'latest',
+  earliest: number
+): number | 'latest' | null {
+  const text = value === undefined || value === '' ? fallback : value;
+  const keyword = text.toLowerCase();
+  if (keyword === 'earliest') return earliest;
+  if (keyword === 'latest') return 'latest';
+  if (/^\d{1,15}$/.test(text)) return Number(text);
+  if (/^0x[0-9a-fA-F]{1,12}$/.test(text)) return hexToNumber(text as Hash);
   return null;
+}
+
+/**
+ * Where the log index stands: its last block (-1 before its first range), its generation, and
+ * the transactions it gave up on (the node had no usable receipt: their logs are not in it).
+ */
+interface LogIndexPosition {
+  height: number;
+  generation: number | null;
+  skipped: SkippedTransaction[];
+}
+
+/** The marker of the log index (scan_progress 'logs'). Read only: no marker is created. */
+async function logIndexPosition(): Promise<LogIndexPosition> {
+  const marker = (await ScanProgress.findOne({ scanType: 'logs' })
+    .select('lastScannedBlock generation skipped')
+    .lean()) as {
+    lastScannedBlock?: number;
+    generation?: number | null;
+    skipped?: SkippedTransaction[];
+  } | null;
+  return {
+    height: typeof marker?.lastScannedBlock === 'number' ? marker.lastScannedBlock : -1,
+    generation: typeof marker?.generation === 'number' ? marker.generation : null,
+    skipped: Array.isArray(marker?.skipped) ? marker.skipped : [],
+  };
 }
 
 interface RawLog {
@@ -723,6 +804,196 @@ interface RawLog {
   transactionIndex: string | null;
 }
 
+/** A record of the answer before the block time and gas are added. */
+interface LogRow {
+  address: string;
+  topics: string[];
+  data: string;
+  height?: number;
+  blockHash: string;
+  timestamp?: number;
+  logIndex: string;
+  transactionHash: string;
+  transactionIndex: string;
+}
+
+/** A stored index or position as a JSON-RPC quantity; 0x0 for a value that is not one. */
+const quantity = (value: unknown) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? numberToHex(value)
+    : '0x0';
+
+/** A stored figure in hex as Etherscan gives it; empty for one that is missing or not a count. */
+const hexFigure = (value: unknown): string => {
+  if (typeof value === 'bigint') return value >= 0n ? numberToHex(value) : '';
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? numberToHex(value)
+    : '';
+};
+
+function storedLogRow(log: Plain<ILog>): LogRow {
+  return {
+    address: log.address ?? '',
+    topics: log.topics ?? [],
+    data: log.data ?? '0x',
+    height: log.blockNumber,
+    blockHash: log.blockHash ?? '',
+    timestamp: log.timestamp ?? undefined,
+    logIndex: quantity(log.logIndex),
+    transactionHash: log.transactionHash ?? '',
+    transactionIndex: quantity(log.transactionIndex),
+  };
+}
+
+function nodeLogRow(log: RawLog): LogRow {
+  return {
+    address: log.address,
+    topics: log.topics,
+    data: log.data,
+    height: log.blockNumber ? hexToNumber(log.blockNumber as Hash) : undefined,
+    blockHash: log.blockHash || '',
+    logIndex: log.logIndex || '0x0',
+    transactionHash: log.transactionHash || '',
+    transactionIndex: log.transactionIndex || '0x0',
+  };
+}
+
+/**
+ * One read of a page: its records, or why the range is refused. `indexed` says that the read
+ * took rows (or their count) from the log index: only then does it depend on where the index
+ * stood.
+ */
+type LogPage = { rows: LogRow[]; indexed: boolean } | { refused: string };
+
+/**
+ * What an index query that starts now may take of a call's time (`deadline`, in ms since the
+ * epoch), or null once that is used up. Never 0: MongoDB reads maxTimeMS(0) as "no limit".
+ */
+function timeLeft(deadline: number): number | null {
+  const left = deadline - Date.now();
+  return left > 0 ? left : null;
+}
+
+/**
+ * A page of getLogs with the log index standing at `index`: the index's rows of the range
+ * first, then the node's for the blocks after the index. An index query gets what is left of the
+ * call's time when it starts (the node's answers take their share of it), and is not started
+ * once the time is used up.
+ */
+async function readLogPage(
+  index: LogIndexPosition,
+  from: number | 'latest',
+  to: number | 'latest',
+  address: string | undefined,
+  topicList: Array<string | undefined>,
+  start: number,
+  pageSize: number,
+  deadline: number
+): Promise<LogPage> {
+  const indexedTo = index.height;
+  // the node's head matters only for blocks past the index
+  const head =
+    from === 'latest' || to === 'latest' || to > indexedTo
+      ? hexToNumber((await publicClient.request({ method: 'eth_blockNumber' } as never)) as Hash)
+      : undefined;
+  const first = from === 'latest' ? (head as number) : from;
+  const last = to === 'latest' ? (head as number) : Math.min(to, head ?? to);
+  if (last < first) return { rows: [], indexed: false };
+
+  const storedLast = Math.min(last, indexedTo);
+  const nodeFirst = Math.max(first, indexedTo + 1);
+  const nodeBlocks = last >= nodeFirst ? last - nodeFirst + 1 : 0;
+  if (nodeBlocks > MAX_NODE_LOG_BLOCKS) {
+    return {
+      refused:
+        indexedTo < 0
+          ? `Logs are not indexed yet: ask for at most ${MAX_NODE_LOG_BLOCKS} blocks`
+          : `Logs are indexed up to block ${indexedTo}: ask for at most ${MAX_NODE_LOG_BLOCKS} blocks after it`,
+    };
+  }
+
+  const query: Record<string, unknown> = { blockNumber: { $gte: first, $lte: storedLast } };
+  if (address) query.address = address.toLowerCase();
+  topicList.forEach((topic, position) => {
+    if (topic) query[`topics.${position}`] = topic.toLowerCase();
+  });
+  const indexed = first <= storedLast;
+  if (indexed) {
+    // A transaction the index gave up on has no rows in it, and the range would read as if the
+    // transaction had no logs. Said instead, like a range the index has not reached.
+    const [unread] = await skippedHeights(index.skipped, first, storedLast);
+    if (unread !== undefined) {
+      return {
+        refused: `Logs of block ${unread} are not indexed (a receipt could not be read): ask for the blocks before and after it`,
+      };
+    }
+  }
+  let stored: Plain<ILog>[] = [];
+  if (indexed) {
+    const left = timeLeft(deadline);
+    if (left === null) return { refused: LOG_TIMED_OUT };
+    stored = (await Log.find(query)
+      .sort({ blockNumber: 1, logIndex: 1 })
+      .skip(start)
+      .limit(pageSize)
+      .maxTimeMS(left)
+      .lean()) as Plain<ILog>[];
+  }
+  const rows = stored.map(storedLogRow);
+
+  if (rows.length < pageSize && nodeBlocks > 0) {
+    // topics are positional: null matches anything, trailing wildcards are dropped
+    const lastTopic = topicList.reduce((last, topic, index) => (topic ? index : last), -1);
+    const filter: Record<string, unknown> = {
+      fromBlock: numberToHex(nodeFirst),
+      toBlock: numberToHex(last),
+    };
+    if (address) filter.address = address;
+    if (lastTopic >= 0) {
+      filter.topics = topicList.slice(0, lastTopic + 1).map((topic) => topic ?? null);
+    }
+    const fresh = (await publicClient.request({
+      method: 'eth_getLogs',
+      params: [filter],
+    } as never)) as RawLog[];
+    // The node is asked first: when it has nothing past the index, a page that starts past the
+    // index's rows is empty, and those rows need no counting (a count reads every match).
+    if (fresh.length > 0) {
+      // the index's rows before this page: known from this page unless it starts past them
+      let storedCount = 0;
+      if (indexed && (rows.length > 0 || start === 0)) {
+        storedCount = start + rows.length;
+      } else if (indexed) {
+        const left = timeLeft(deadline);
+        if (left === null) return { refused: LOG_TIMED_OUT };
+        storedCount = await Log.countDocuments(query).maxTimeMS(left);
+      }
+      const skip = Math.max(0, start - storedCount);
+      rows.push(...fresh.slice(skip, skip + pageSize - rows.length).map(nodeLogRow));
+    }
+  }
+  return { rows, indexed };
+}
+
+/**
+ * Etherscan `logs/getLogs`: the logs of `fromBlock` .. `toBlock` (heights, `earliest`, `latest`)
+ * matching the address and the topics by position, oldest first, `offset` (at most 1000) a page.
+ * The blocks the log index covers are read from `Log`; only the blocks after it (the confirmation
+ * window, at most MAX_NODE_LOG_BLOCKS) are asked of the node, so a whole-history query never
+ * makes the node collect every log of an address into one answer.
+ *
+ * The index is trusted by its marker, read before the page and again after it. replaceBlock()
+ * (lib/sync/reorg.ts) moves the marker before it deletes the rows of an orphaned block, so a
+ * marker that did not move says that no row of the page went missing while it was read. One that
+ * moved has the page read again after a short wait, from the marker as it stands then; the index
+ * queries of one call (its page reads and counts) share its time limit. A page that took nothing
+ * from the index (all of it past the index, or refused) does not depend on the marker and is not
+ * checked against it.
+ *
+ * The block time and the gas figures (price and gas used) are added from what is stored for the
+ * block a log names. At a height the node has just replaced, what is stored is still the other
+ * block: the record then has none of them, instead of another block's figures.
+ */
 export async function getLogs(
   address?: string,
   fromBlock?: string,
@@ -734,77 +1005,113 @@ export async function getLogs(
   page = 1,
   offset = MAX_LOG_ROWS
 ) {
+  // this explorer's history, and with it the log index, starts at config.json `startBlock`
+  const firstBlock = Math.max(0, Math.floor(Number(readConfig().startBlock)) || 0);
+  const from = logBlockParameter(fromBlock, 'earliest', firstBlock);
+  const to = logBlockParameter(toBlock, 'latest', firstBlock);
+  if (from === null || to === null) return errorResponse('Invalid fromBlock or toBlock');
+  // Below it there is nothing to answer from. Said, instead of an empty list for blocks that may
+  // well hold logs.
+  if ([from, to].some((bound) => typeof bound === 'number' && bound < firstBlock)) {
+    return errorResponse(`Logs are indexed from block ${firstBlock}: ask from there (earliest)`);
+  }
+
+  const topicList = [topic0, topic1, topic2, topic3];
+  if (topicList.some((topic) => topic !== undefined && !/^0x[0-9a-fA-F]{64}$/.test(topic))) {
+    return errorResponse('Invalid topic format');
+  }
+  // an unfiltered scan of the whole chain is not something to run
+  if (!address && !topicList.some(Boolean)) {
+    return errorResponse('Missing address or topic parameter');
+  }
+  const pageSize = Math.min(Math.max(1, Math.floor(Number(offset)) || MAX_LOG_ROWS), MAX_LOG_ROWS);
+  const start = (Math.max(1, Math.floor(Number(page)) || 1) - 1) * pageSize;
+  if (start + pageSize > DEFAULT_MAX_OFFSET) {
+    return errorResponse(`Page too deep: page × offset must not exceed ${DEFAULT_MAX_OFFSET}`);
+  }
+  // an empty range needs neither the index nor the node
+  if (typeof from === 'number' && typeof to === 'number' && to < from) {
+    return emptyListResponse('No records found');
+  }
+
   try {
-    const from = logBlockTag(fromBlock, 'earliest');
-    const to = logBlockTag(toBlock, 'latest');
-    if (!from || !to) return errorResponse('Invalid fromBlock or toBlock');
-
-    const topicList = [topic0, topic1, topic2, topic3];
-    if (topicList.some((topic) => topic !== undefined && !/^0x[0-9a-fA-F]{64}$/.test(topic))) {
-      return errorResponse('Invalid topic format');
+    await connectDB();
+    const deadline = Date.now() + LOG_QUERY_MS;
+    let settled: LogPage | null = null;
+    for (let attempt = 0; attempt < LOG_INDEX_ATTEMPTS && settled === null; attempt++) {
+      // whatever moved the marker is still at work: a read right after it meets it again
+      if (attempt > 0) await new Promise((done) => setTimeout(done, LOG_RETRY_PAUSE_MS * attempt));
+      if (Date.now() >= deadline) break;
+      const before = await logIndexPosition();
+      const read = await readLogPage(
+        before,
+        from,
+        to,
+        address,
+        topicList,
+        start,
+        pageSize,
+        deadline
+      );
+      if ('refused' in read || !read.indexed) {
+        settled = read;
+        break;
+      }
+      const after = await logIndexPosition();
+      if (after.generation === before.generation && after.height >= before.height) settled = read;
     }
-    // an unfiltered scan of the whole chain is not something to forward to the node
-    if (!address && !topicList.some(Boolean)) {
-      return errorResponse('Missing address or topic parameter');
-    }
-
-    // Topics are positional: null matches anything, trailing wildcards are dropped
-    const lastTopic = topicList.reduce((last, topic, index) => (topic ? index : last), -1);
-    const filter: Record<string, unknown> = { fromBlock: from, toBlock: to };
-    if (address) filter.address = address;
-    if (lastTopic >= 0) {
-      filter.topics = topicList.slice(0, lastTopic + 1).map((topic) => topic ?? null);
-    }
-
-    const logs = (await publicClient.request({
-      method: 'eth_getLogs',
-      params: [filter],
-    } as never)) as RawLog[];
-
-    const pageSize = Math.min(Math.max(1, Number(offset) || MAX_LOG_ROWS), MAX_LOG_ROWS);
-    const start = (Math.max(1, Number(page) || 1) - 1) * pageSize;
-    const rows = logs.slice(start, start + pageSize);
+    // a repair or a long reorganisation is rewriting the indexed blocks right now
+    if (settled === null) return errorResponse('Logs are being re-indexed: try again');
+    if ('refused' in settled) return errorResponse(settled.refused);
+    const rows = settled.rows;
     if (rows.length === 0) return emptyListResponse('No records found');
 
-    // Etherscan adds the block time and the transaction's gas figures to every record
-    const timeByBlock = new Map<number, number>();
-    const txByHash = new Map<string, { gasPrice?: string; gasUsed?: number }>();
-    try {
-      await connectDB();
-      const heights = [
-        ...new Set(
-          rows.filter((log) => log.blockNumber).map((log) => hexToNumber(log.blockNumber as Hash))
-        ),
-      ];
-      const hashes = [
-        ...new Set(
-          rows
-            .filter((log) => log.transactionHash)
-            .map((log) => String(log.transactionHash).toLowerCase())
-        ),
-      ];
-      const [blocks, txs] = (await Promise.all([
-        Block.find({ number: { $in: heights } })
-          .select('number timestamp')
-          .lean(),
-        Transaction.find({ hash: { $in: hashes } })
-          .select('hash gasPrice gasUsed')
-          .lean(),
-      ])) as [
-        Array<{ number: number; timestamp?: number }>,
-        Array<{ hash: string; gasPrice?: string; gasUsed?: number }>,
-      ];
-      for (const block of blocks) timeByBlock.set(block.number, block.timestamp ?? 0);
-      for (const tx of txs) txByHash.set(tx.hash, tx);
-    } catch {
-      // the records are still returned, without the added fields
-    }
-    const hex = (value: bigint | number | undefined) =>
-      value === undefined ? '' : numberToHex(BigInt(value));
+    // Etherscan adds the block time and the transaction's gas figures to every record. They are
+    // those of one block (the gas price too: on a chain with a base fee, what is stored is the
+    // price paid in that block), so they are taken from what is stored only when it is stored
+    // for the block the log names (a hash that is not known is not held against it).
+    const ofBlock = (stored: string | null | undefined, named: string) =>
+      !stored || !named || stored.toLowerCase() === named.toLowerCase();
+    const blockByHeight = new Map<number, { hash?: string; timestamp?: number }>();
+    const txByHash = new Map<
+      string,
+      { blockHash?: string; gasPrice?: string; gasUsed?: number | null }
+    >();
+    const heights = [
+      ...new Set(
+        rows
+          .filter((row) => row.timestamp == null && row.height !== undefined)
+          .map((row) => row.height as number)
+      ),
+    ];
+    const hashes = [
+      ...new Set(rows.filter((row) => row.transactionHash).map((row) => row.transactionHash)),
+    ].map((hash) => hash.toLowerCase());
+    const [blocks, txs] = (await Promise.all([
+      heights.length > 0
+        ? Block.find({ number: { $in: heights } })
+            .select('number hash timestamp')
+            .maxTimeMS(LOG_QUERY_MS)
+            .lean()
+        : [],
+      Transaction.find({ hash: { $in: hashes } })
+        .select('hash blockHash gasPrice gasUsed')
+        .maxTimeMS(LOG_QUERY_MS)
+        .lean(),
+    ])) as [
+      Array<{ number: number; hash?: string; timestamp?: number }>,
+      Array<{ hash: string; blockHash?: string; gasPrice?: string; gasUsed?: number | null }>,
+    ];
+    for (const block of blocks) blockByHeight.set(block.number, block);
+    for (const tx of txs) txByHash.set(tx.hash, tx);
 
-    const result = rows.map((log) => {
-      const height = log.blockNumber ? hexToNumber(log.blockNumber as Hash) : undefined;
-      const tx = log.transactionHash ? txByHash.get(log.transactionHash.toLowerCase()) : undefined;
+    const result = rows.map((row) => {
+      const stored = txByHash.get(row.transactionHash.toLowerCase());
+      const tx = stored && ofBlock(stored.blockHash, row.blockHash) ? stored : undefined;
+      const block = row.height !== undefined ? blockByHeight.get(row.height) : undefined;
+      const time =
+        row.timestamp ??
+        (block && ofBlock(block.hash, row.blockHash) ? block.timestamp : undefined);
       let gasPrice: string;
       try {
         gasPrice = tx?.gasPrice ? numberToHex(BigInt(tx.gasPrice)) : '';
@@ -812,27 +1119,26 @@ export async function getLogs(
         gasPrice = '';
       }
       return {
-        address: log.address,
-        topics: log.topics,
-        data: log.data,
-        blockNumber: log.blockNumber || '0x0',
-        blockHash: log.blockHash || '',
-        timeStamp:
-          height !== undefined && timeByBlock.has(height) ? hex(timeByBlock.get(height)) : '',
+        address: row.address,
+        topics: row.topics,
+        data: row.data,
+        blockNumber: row.height !== undefined ? numberToHex(row.height) : '0x0',
+        blockHash: row.blockHash,
+        timeStamp: hexFigure(time),
         gasPrice,
-        gasUsed: hex(tx?.gasUsed),
-        logIndex: log.logIndex || '0x0',
-        transactionHash: log.transactionHash || '',
-        transactionIndex: log.transactionIndex || '0x0',
+        gasUsed: hexFigure(tx?.gasUsed),
+        logIndex: row.logIndex,
+        transactionHash: row.transactionHash,
+        transactionIndex: row.transactionIndex,
       };
     });
 
     return successResponse(result);
   } catch (error) {
-    console.error(
-      '[getLogs] Error:',
-      error instanceof Error ? error.message.split('\n')[0] : error
-    );
+    if ((error as { code?: number }).code === 50) return errorResponse(LOG_TIMED_OUT);
+    logger.error('getLogs failed', {
+      error: error instanceof Error ? error.message.split('\n')[0] : String(error),
+    });
     return errorResponse('Error fetching logs');
   }
 }
@@ -974,6 +1280,12 @@ export async function listContracts(filter: string | undefined, page: number, of
     if (filter === 'verified') query.verified = true;
     if (filter === 'unverified') query.verified = { $ne: true };
     const contracts = (await Contract.find(query)
+      // an unverified contract answers with its address alone
+      .select(
+        filter === 'unverified'
+          ? 'address verified'
+          : 'address verified abi compilerVersion contractName optimization sourceCode'
+      )
       .sort({ blockNumber: -1, address: 1 })
       .skip((page - 1) * offset)
       .limit(offset)

@@ -442,7 +442,8 @@ export async function syncErc1155ToConfirmedHead(
     });
     if (!range) break;
     const { from, to } = range;
-    if (!(await claimRange('erc1155', state, to))) continue;
+    // false: the marker moved, or a block of the range is being rewritten (ask again)
+    if (!(await claimRange('erc1155', state, to, from))) continue;
     const result = await syncErc1155Range(node, from, to);
     if (!(await completeRange('erc1155', state, to))) {
       logger.warn('VRC-1155: a reorganisation touched the range; syncing it again', { from, to });

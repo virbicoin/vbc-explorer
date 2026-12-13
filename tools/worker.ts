@@ -119,26 +119,19 @@ async function main(args: string[]): Promise<void> {
     return exit(stopping ? 0 : (code ?? undefined));
   }) as typeof process.exit;
 
-  // The buffered blocks are written, then the process ends with the jobs where they are: closing
-  // the database first made every job in the middle of a write fail and report it. The jobs resume
-  // from their stored positions, and their writes are upserts.
-  const stop = async (signal: string) => {
+  // The process ends with the jobs where they are: closing the database first made every job in
+  // the middle of a write fail and report it. The jobs resume from their stored positions, and
+  // their writes are upserts (a block goes in after its transactions).
+  const stop = (signal: string) => {
     if (stopping) return;
     stopping = true;
     console.log(`[worker] ${signal}: stopping`);
-    if (selected.includes('sync')) {
-      try {
-        await load.sync().flushPendingWrites();
-      } catch (error) {
-        console.error('[worker] could not write the buffered blocks:', (error as Error).message);
-      }
-    }
     exit(0);
   };
-  process.on('SIGINT', () => void stop('SIGINT'));
-  process.on('SIGTERM', () => void stop('SIGTERM'));
+  process.on('SIGINT', () => stop('SIGINT'));
+  process.on('SIGTERM', () => stop('SIGTERM'));
   // started by the web server (lib/worker-process.ts): stop with it, also if it was killed
-  process.on('disconnect', () => void stop('the explorer stopped'));
+  process.on('disconnect', () => stop('the explorer stopped'));
 
   // DEX settings config.json leaves out come from the chain (lib/dex/cache-service.ts)
   if (getFeatures().dex) {

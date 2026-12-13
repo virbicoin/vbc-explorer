@@ -166,7 +166,8 @@ const apiCategories: ApiCategory[] = [
       {
         method: 'GET',
         path: '/api?module=logs&action=getLogs&address=...&topic0=...',
-        description: 'Event logs (at most 1000 records per call)',
+        description:
+          'Event logs, oldest first (at most 1000 records per call), from the log index and the node for the newest blocks. A range the index cannot answer in full is refused with the reason, never answered as empty',
         params: [
           'address and/or topic0..topic3 (one is required)',
           'fromBlock / toBlock (optional) - number or "latest"',
@@ -601,7 +602,7 @@ const apiCategories: ApiCategory[] = [
         method: 'GET',
         path: '/api/address/[address]/export',
         description:
-          'Download transaction history as Etherscan/BscScan-compatible CSV (max 5000 rows, oldest first, UTF-8 BOM)',
+          'Download transaction history as Etherscan/BscScan-compatible CSV (max 5000 rows, oldest first, UTF-8 BOM). 10 requests per minute',
         params: [
           'address (required)',
           'type (optional) - txs (default) or tokentxs',
@@ -615,7 +616,7 @@ const apiCategories: ApiCategory[] = [
         method: 'GET',
         path: '/api/address/[address]/approvals',
         description:
-          'Active ERC-20 token approvals granted by the address (scanned from Approval events; cached 10 min)',
+          'Active ERC-20 token approvals granted by the address (scanned from Approval events; cached 10 min). 10 requests per minute',
         params: ['address (required)', 'refresh (optional) - 1 to bypass the cache'],
         response:
           '{"approvals":[{"token":"0x...","tokenSymbol":"...","spender":"0x...","spenderTag":"DEX: Router","allowance":"...","isUnlimited":false}],"scannedEvents":...}',
@@ -1066,14 +1067,14 @@ const apiCategories: ApiCategory[] = [
         method: 'POST',
         path: '/api/web3relay',
         description:
-          'Legacy explorer lookup relay for a transaction, address, or block (not JSON-RPC 2.0)',
+          'Legacy explorer lookup relay for a transaction, address, or block (not JSON-RPC 2.0). Coin amounts are in whole coins; a malformed request is a 400. A figure the stored transaction does not hold as a number is null, and so are the confirmations while the node does not give its head',
         params: [
           'tx (optional) - Transaction hash',
           'addr (optional) - Address (requires options)',
           'options (optional) - Array of balance, count, bytecode (with addr)',
           'block (optional) - Block number',
         ],
-        response: '{"balance":"...","count":...,"bytecode":"0x..."}',
+        response: '{"balance":"1.5","count":...,"bytecode":"0x..."}',
       },
       {
         method: 'POST',
@@ -1436,7 +1437,7 @@ export default function ApiDocsPage() {
           <div className="bg-blue-500/10 border border-blue-500/30 rounded-lg p-4">
             <h3 className="text-blue-400 font-semibold text-sm mb-2">📝 Notes</h3>
             <ul className="text-gray-400 text-xs space-y-1">
-              <li>• Rate limit: 100 requests/minute</li>
+              <li>• Rate limit: 100 requests/minute (fewer for verification, exports and scans)</li>
               <li>• CORS enabled for all endpoints</li>
               <li>• Amounts in wei (÷10^18 for {currencySymbol})</li>
             </ul>

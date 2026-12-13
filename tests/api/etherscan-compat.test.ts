@@ -12,7 +12,9 @@ import {
   Account,
   Block,
   Contract,
+  Log,
   Market,
+  ScanProgress,
   Token,
   TokenHolder,
   TokenTransfer,
@@ -20,6 +22,8 @@ import {
   VerificationJob,
 } from '@/models/index';
 import { publicClient } from '@/lib/api/blockscout/shared';
+import { MAX_NODE_LOG_BLOCKS } from '@/lib/api/blockscout/handlers';
+import { hexToNumber, numberToHex } from 'viem';
 import { GET, POST } from '@/app/api/route';
 import { parseRewardSchedule } from '@/lib/reward-schedule';
 import { getChainId } from '@/lib/config';
@@ -29,10 +33,19 @@ import { apiCache } from '@/lib/cache';
 
 // Block rewards come from config.json; pin a flat 2-coin schedule for the mined-block actions
 const REWARDS = parseRewardSchedule({ blockReward: { '0': '2' } });
-vi.mock('@/lib/config', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/config')>()),
-  getRewardSchedule: () => REWARDS,
-}));
+/** config.json values a test sets for itself (`startBlock`: where the explorer's history starts). */
+const configured = vi.hoisted(() => ({ startBlock: undefined as number | undefined }));
+vi.mock('@/lib/config', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/config')>();
+  return {
+    ...actual,
+    getRewardSchedule: () => REWARDS,
+    readConfig: () =>
+      configured.startBlock === undefined
+        ? actual.readConfig()
+        : { ...actual.readConfig(), startBlock: configured.startBlock },
+  };
+});
 
 let mongod: MongoMemoryServer;
 let ipCounter = 0;
@@ -107,6 +120,7 @@ afterAll(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  configured.startBlock = undefined;
 });
 
 beforeEach(async () => {
@@ -661,10 +675,35 @@ describe('logs/getLogs', () => {
     transactionHash: TX_FAILED,
     transactionIndex: '0x1',
   };
+  const topic2 = pad('a11ce', 64);
+  /** A stored log (collection `Log`) of block `height`, one of TX_OK..TX_OTHER. */
+  const storedLog = (height: number, logIndex: number, rest: object = {}) => ({
+    address: FUNGIBLE,
+    blockNumber: height,
+    blockHash: pad(`b${height}`, 64),
+    transactionHash: pad(String(height - 4), 64),
+    transactionIndex: 0,
+    logIndex,
+    topics: [TRANSFER_TOPIC, pad('b0b', 64), topic2],
+    data: `0x0${height}`,
+    timestamp: GENESIS_TIME + height * BLOCK_TIME,
+    ...rest,
+  });
+  const nodeLog = (height: number, logIndex = 0) => ({
+    ...log,
+    blockNumber: numberToHex(height),
+    blockHash: pad(`b${height}`, 64),
+    logIndex: numberToHex(logIndex),
+    transactionHash: pad(`e${height}`, 64),
+    transactionIndex: '0x0',
+  });
+  const indexedUpTo = (height: number) =>
+    ScanProgress.collection.insertOne({ scanType: 'logs', lastScannedBlock: height });
+  const heights = (rows: Array<{ blockNumber: string }>) =>
+    rows.map((row) => hexToNumber(row.blockNumber as `0x${string}`));
 
-  it('forwards the topics by position and adds the block time and gas', async () => {
-    const node = nodeAnswers({ eth_getLogs: [log] });
-    const topic2 = pad('a11ce', 64);
+  it('asks the node for the blocks the index has not reached, topics by position', async () => {
+    const node = nodeAnswers({ eth_blockNumber: numberToHex(HEAD), eth_getLogs: [log] });
     const { body } = await api(
       `module=logs&action=getLogs&address=${FUNGIBLE}&fromBlock=1&toBlock=latest&topic0=${TRANSFER_TOPIC}&topic2=${topic2}`
     );
@@ -673,7 +712,7 @@ describe('logs/getLogs', () => {
       params: [
         {
           fromBlock: '0x1',
-          toBlock: 'latest',
+          toBlock: numberToHex(HEAD),
           address: FUNGIBLE,
           topics: [TRANSFER_TOPIC, null, topic2],
         },
@@ -696,21 +735,556 @@ describe('logs/getLogs', () => {
     ]);
   });
 
-  it('refuses an unfiltered scan, a malformed topic and the unsupported "or"', async () => {
+  it('reads the indexed blocks from Log and asks the node only for the blocks after them', async () => {
+    await indexedUpTo(7);
+    await Log.collection.insertMany([
+      storedLog(6, 1),
+      storedLog(5, 0),
+      storedLog(6, 0),
+      storedLog(6, 2, { address: NFT }),
+      storedLog(7, 0, { topics: [TRANSFER_TOPIC] }),
+    ]);
+    const node = nodeAnswers({
+      eth_blockNumber: numberToHex(HEAD),
+      eth_getLogs: [nodeLog(9)],
+    });
+    const { body } = await api(
+      `module=logs&action=getLogs&address=${FUNGIBLE}&topic0=${TRANSFER_TOPIC}&topic2=${topic2}`
+    );
+    expect(heights(body.result)).toEqual([5, 6, 6, 9]);
+    expect(body.result.map((row: { logIndex: string }) => row.logIndex)).toEqual([
+      '0x0',
+      '0x0',
+      '0x1',
+      '0x0',
+    ]);
+    // the stored log carries its block time; the gas figures come from its transaction
+    expect(body.result[0]).toEqual({
+      address: FUNGIBLE,
+      topics: [TRANSFER_TOPIC, pad('b0b', 64), topic2],
+      data: '0x05',
+      blockNumber: '0x5',
+      blockHash: pad('b5', 64),
+      timeStamp: `0x${(GENESIS_TIME + 50).toString(16)}`,
+      gasPrice: '0x3b9aca00',
+      gasUsed: '0x5208',
+      logIndex: '0x0',
+      transactionHash: TX_OK,
+      transactionIndex: '0x0',
+    });
+    expect(node).toHaveBeenCalledWith({
+      method: 'eth_getLogs',
+      params: [
+        {
+          fromBlock: '0x8',
+          toBlock: numberToHex(HEAD),
+          address: FUNGIBLE,
+          topics: [TRANSFER_TOPIC, null, topic2],
+        },
+      ],
+    });
+  });
+
+  it('answers a range below the index from Log alone', async () => {
+    await indexedUpTo(7);
+    await Log.collection.insertMany([storedLog(5, 0), storedLog(6, 0)]);
+    const node = nodeAnswers({});
+    const { body } = await api(
+      `module=logs&action=getLogs&address=${FUNGIBLE}&fromBlock=0x0&toBlock=6`
+    );
+    expect(heights(body.result)).toEqual([5, 6]);
+    expect(node).not.toHaveBeenCalled();
+  });
+
+  it('pages across the index and the node', async () => {
+    await indexedUpTo(7);
+    await Log.collection.insertMany([storedLog(5, 0), storedLog(6, 0), storedLog(7, 0)]);
+    nodeAnswers({ eth_blockNumber: numberToHex(HEAD), eth_getLogs: [nodeLog(9), nodeLog(10)] });
+    const pages = [];
+    for (const page of [1, 2, 3, 4]) {
+      const { body } = await api(
+        `module=logs&action=getLogs&address=${FUNGIBLE}&page=${page}&offset=2`
+      );
+      pages.push(body.status === '1' ? heights(body.result) : body.message);
+    }
+    expect(pages).toEqual([[5, 6], [7, 9], [10], 'No records found']);
+  });
+
+  /** A node whose eth_getLogs answer is made by `answer` (given the filter's fromBlock). */
+  const nodeLogs = (answer: (fromBlock: string, call: number) => unknown) => {
+    const ranges: string[] = [];
+    vi.spyOn(publicClient, 'request').mockImplementation((async (args: {
+      method: string;
+      params?: [{ fromBlock: string }];
+    }) => {
+      if (args.method === 'eth_blockNumber') return numberToHex(HEAD);
+      if (args.method !== 'eth_getLogs') throw new Error(`unexpected node call: ${args.method}`);
+      const fromBlock = args.params?.[0].fromBlock ?? '';
+      ranges.push(fromBlock);
+      return answer(fromBlock, ranges.length);
+    }) as never);
+    return ranges;
+  };
+
+  it('reads the page again when the index is rewound while it is being read', async () => {
+    await ScanProgress.collection.insertOne({
+      scanType: 'logs',
+      lastScannedBlock: 7,
+      generation: 3,
+    });
+    await Log.collection.insertMany([storedLog(5, 0), storedLog(6, 0), storedLog(7, 0)]);
+    const ranges = nodeLogs(async (_fromBlock, call) => {
+      if (call > 1) return [nodeLog(6), nodeLog(9)];
+      // A reorganisation at height 6 while the first read is under way: replaceBlock() moves the
+      // marker, then deletes what was indexed for the orphans. The read already holds their rows.
+      await ScanProgress.collection.updateOne(
+        { scanType: 'logs' },
+        { $set: { lastScannedBlock: 5 }, $inc: { generation: 1 } }
+      );
+      await Log.collection.deleteMany({ blockNumber: { $gte: 6 } });
+      return [nodeLog(9)];
+    });
+
+    const { body } = await api(`module=logs&action=getLogs&address=${FUNGIBLE}`);
+
+    // the second read goes by the marker as it stands then: the node from block 6 on
+    expect(ranges).toEqual(['0x8', '0x6']);
+    expect(heights(body.result)).toEqual([5, 6, 9]);
+    expect(body.result.map((row: { transactionHash: string }) => row.transactionHash)).toEqual([
+      TX_OK,
+      pad('e6', 64),
+      pad('e9', 64),
+    ]);
+  });
+
+  it('keeps the page it read when the index only moved on', async () => {
+    await ScanProgress.collection.insertOne({
+      scanType: 'logs',
+      lastScannedBlock: 7,
+      generation: 3,
+    });
+    await Log.collection.insertMany([storedLog(5, 0), storedLog(7, 0)]);
+    const ranges = nodeLogs(async () => {
+      // the indexer finishes its next range meanwhile: rows above the marker, then the marker
+      await Log.collection.insertOne(storedLog(8, 0));
+      await ScanProgress.collection.updateOne(
+        { scanType: 'logs' },
+        { $set: { lastScannedBlock: 9 } }
+      );
+      return [nodeLog(8)];
+    });
+
+    const { body } = await api(`module=logs&action=getLogs&address=${FUNGIBLE}`);
+
+    expect(ranges).toEqual(['0x8']);
+    // block 8 once, from the node: the read took the index up to 7 and the node after it
+    expect(heights(body.result)).toEqual([5, 7, 8]);
+    expect(body.result[2].transactionHash).toBe(pad('e8', 64));
+  });
+
+  it('says so when the index keeps moving back under three reads', async () => {
+    await ScanProgress.collection.insertOne({
+      scanType: 'logs',
+      lastScannedBlock: 7,
+      generation: 0,
+    });
+    await Log.collection.insertOne(storedLog(5, 0));
+    const ranges = nodeLogs(async () => {
+      await ScanProgress.collection.updateOne({ scanType: 'logs' }, { $inc: { generation: 1 } });
+      return [nodeLog(9)];
+    });
+    const limits = vi.spyOn(mongoose.Query.prototype, 'maxTimeMS');
+    const started = Date.now();
+
+    const { status, body } = await api(`module=logs&action=getLogs&address=${FUNGIBLE}`);
+
+    expect(ranges).toHaveLength(3);
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ status: '0', message: 'Logs are being re-indexed: try again' });
+    // It waits before it reads again (0.2 s, then 0.4 s): whatever moved the marker is still at
+    // work. And the three reads share the time of one call: each gets what the ones before left.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(550);
+    const given = limits.mock.calls.map(([ms]) => ms as number);
+    expect(given).toHaveLength(3);
+    expect(given[0]).toBeLessThanOrEqual(10_000);
+    expect(given[1]).toBeLessThanOrEqual(given[0] - 150);
+    expect(given[2]).toBeLessThanOrEqual(given[1] - 350);
+  });
+
+  it('reads no more once the time of the call is used up', async () => {
+    await ScanProgress.collection.insertOne({
+      scanType: 'logs',
+      lastScannedBlock: 7,
+      generation: 0,
+    });
+    await Log.collection.insertOne(storedLog(5, 0));
+    const ranges = nodeLogs(async () => {
+      await ScanProgress.collection.updateOne({ scanType: 'logs' }, { $inc: { generation: 1 } });
+      // the first read took all the time the call has
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+      return [nodeLog(9)];
+    });
+
+    const { body } = await api(`module=logs&action=getLogs&address=${FUNGIBLE}`);
+
+    expect(ranges).toHaveLength(1);
+    expect(body).toMatchObject({ status: '0', message: 'Logs are being re-indexed: try again' });
+  });
+
+  it('gives each index query what is left of the time of the call', async () => {
+    await indexedUpTo(7);
+    await Log.collection.insertMany([storedLog(5, 0), storedLog(6, 0), storedLog(7, 0)]);
+    const limits = vi.spyOn(mongoose.Query.prototype, 'maxTimeMS');
+    nodeLogs(() => {
+      // the node took six of the ten seconds to answer
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6_000);
+      return [nodeLog(9), nodeLog(10)];
+    });
+
+    // page 3 of two rows starts past the three indexed ones: the page is read, then counted
+    const { body } = await api(`module=logs&action=getLogs&address=${FUNGIBLE}&page=3&offset=2`);
+
+    expect(heights(body.result)).toEqual([10]);
+    // the page, the count, and the lookups of the block times and of the gas figures
+    const given = limits.mock.calls.map(([ms]) => ms as number);
+    expect(given).toHaveLength(4);
+    expect(given[0]).toBeGreaterThan(9_000);
+    expect(given[0]).toBeLessThanOrEqual(10_000);
+    expect(given[1]).toBeGreaterThan(0);
+    expect(given[1]).toBeLessThanOrEqual(4_000);
+    expect(given.slice(2)).toEqual([10_000, 10_000]);
+  });
+
+  it('does not start the count once the time of the call is used up', async () => {
+    await indexedUpTo(7);
+    await Log.collection.insertMany([storedLog(5, 0), storedLog(6, 0), storedLog(7, 0)]);
+    const count = vi.spyOn(Log, 'countDocuments');
+    nodeLogs(() => {
+      // the node took all the time the call has
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+      return [nodeLog(9), nodeLog(10)];
+    });
+
+    const { body } = await api(`module=logs&action=getLogs&address=${FUNGIBLE}&page=3&offset=2`);
+
+    // refused, not counted without a limit (MongoDB reads maxTimeMS(0) as "no limit")
+    expect(body).toMatchObject({ status: '0', message: 'Query timed out: narrow the block range' });
+    expect(count).not.toHaveBeenCalled();
+  });
+
+  it('does not start the page once the time of the call is used up', async () => {
+    await indexedUpTo(7);
+    await Log.collection.insertOne(storedLog(5, 0));
+    const find = vi.spyOn(Log, 'find');
+    // the node's head is asked for first (toBlock is latest), and takes all the time the call has
+    vi.spyOn(publicClient, 'request').mockImplementation((async (args: { method: string }) => {
+      if (args.method !== 'eth_blockNumber')
+        throw new Error(`unexpected node call: ${args.method}`);
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+      return numberToHex(HEAD);
+    }) as never);
+
+    const { body } = await api(`module=logs&action=getLogs&address=${FUNGIBLE}`);
+
+    expect(body).toMatchObject({ status: '0', message: 'Query timed out: narrow the block range' });
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  it('says that a query was cut off at its time limit, not that it failed', async () => {
+    await indexedUpTo(7);
+    await Log.collection.insertOne(storedLog(5, 0));
+    nodeAnswers({ eth_blockNumber: numberToHex(HEAD), eth_getLogs: [] });
+    const query = `module=logs&action=getLogs&address=${FUNGIBLE}`;
+    // MaxTimeMSExpired, as the driver reports it
+    const cutOff = Object.assign(new Error('operation exceeded time limit'), { code: 50 });
+    const find = vi.spyOn(Log, 'find').mockImplementationOnce(() => {
+      throw cutOff;
+    });
+    expect((await api(query)).body).toMatchObject({
+      status: '0',
+      message: 'Query timed out: narrow the block range',
+    });
+    find.mockImplementationOnce(() => {
+      throw new Error('boom');
+    });
+    expect((await api(query)).body).toMatchObject({ status: '0', message: 'Error fetching logs' });
+  });
+
+  it('takes a page the index has no part in as it is, whatever the marker does', async () => {
+    await ScanProgress.collection.insertOne({
+      scanType: 'logs',
+      lastScannedBlock: 7,
+      generation: 3,
+    });
+    await Log.collection.insertOne(storedLog(5, 0));
+    const marker = vi.spyOn(ScanProgress, 'findOne');
+    // The index is rewound while the node is asked. The range starts past the index: every row
+    // of the page is the node's, and none of them depends on where the index stands.
+    const ranges = nodeLogs(async () => {
+      await ScanProgress.collection.updateOne(
+        { scanType: 'logs' },
+        { $set: { lastScannedBlock: 5 }, $inc: { generation: 1 } }
+      );
+      return [nodeLog(9)];
+    });
+
+    const { body } = await api(
+      `module=logs&action=getLogs&address=${FUNGIBLE}&fromBlock=8&toBlock=9`
+    );
+
+    expect(ranges).toEqual(['0x8']);
+    expect(heights(body.result)).toEqual([9]);
+    expect(marker).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count the indexed rows when the node has nothing past the index', async () => {
+    await indexedUpTo(7);
+    await Log.collection.insertMany([storedLog(5, 0), storedLog(6, 0), storedLog(7, 0)]);
+    const count = vi.spyOn(Log, 'countDocuments');
+    // page 3 of two rows starts past the three indexed ones
+    const query = `module=logs&action=getLogs&address=${FUNGIBLE}&page=3&offset=2`;
+
+    nodeAnswers({ eth_blockNumber: numberToHex(HEAD), eth_getLogs: [] });
+    expect((await api(query)).body.message).toBe('No records found');
+    expect(count).not.toHaveBeenCalled();
+
+    // with rows past the index, the page has to know how many indexed rows come before them
+    nodeAnswers({ eth_blockNumber: numberToHex(HEAD), eth_getLogs: [nodeLog(9), nodeLog(10)] });
+    expect(heights((await api(query)).body.result)).toEqual([10]);
+    expect(count).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves out a figure that is not stored instead of failing', async () => {
+    await indexedUpTo(9);
+    // a log stored without its block time, of a transaction stored without its receipt
+    await Log.collection.insertMany([
+      storedLog(9, 0, { timestamp: null, logIndex: null, transactionIndex: null }),
+      storedLog(8, 0, { timestamp: null }),
+    ]);
+    await Transaction.collection.updateOne(
+      { hash: TX_NO_RECEIPT },
+      { $set: { gasUsed: null, gasPrice: 'unknown' } }
+    );
+    await Block.collection.deleteOne({ number: 8 });
+    const node = nodeAnswers({});
+
+    const { body } = await api(
+      `module=logs&action=getLogs&address=${FUNGIBLE}&fromBlock=8&toBlock=9`
+    );
+
+    expect(body.status).toBe('1');
+    expect(body.result).toMatchObject([
+      // its block is not stored: no time
+      { blockNumber: '0x8', timeStamp: '', gasPrice: '0xb2d05e00', gasUsed: '0x5208' },
+      {
+        blockNumber: '0x9',
+        timeStamp: `0x${(GENESIS_TIME + 90).toString(16)}`,
+        gasPrice: '',
+        gasUsed: '',
+        logIndex: '0x0',
+        transactionIndex: '0x0',
+      },
+    ]);
+    expect(node).not.toHaveBeenCalled();
+  });
+
+  it('adds the block time and the gas figures only from the block a log names', async () => {
+    // The node's rows of blocks past the index, where what is stored at a height may still be the
+    // block the node has just replaced. Until 2026-12-13 the time came by the height and the gas
+    // by the transaction hash, whichever block they were stored for.
+    await indexedUpTo(7);
+    // and a row of the index whose transaction is stored for another block by now
+    await Log.collection.insertOne(storedLog(7, 0, { blockHash: pad('c7', 64) }));
+    await Transaction.collection.insertOne(tx(pad('6', 64), 10, 0, { from: ALICE, to: BOB }));
+    await Transaction.collection.updateOne({ hash: pad('6', 64) }, { $unset: { blockHash: '' } });
+    const row = (height: number, logIndex: number, rest: object) => ({
+      ...nodeLog(height, logIndex),
+      ...rest,
+    });
+    nodeAnswers({
+      eth_blockNumber: numberToHex(HEAD),
+      eth_getLogs: [
+        // the stored block, its hash in another case
+        row(8, 0, {
+          blockHash: `0x${'b8'.padEnd(64, '0').toUpperCase()}`,
+          transactionHash: TX_OTHER,
+        }),
+        // a log that does not say which block it is in
+        row(8, 1, { blockHash: null, transactionHash: TX_OTHER }),
+        // another block than the one stored at the height
+        row(9, 0, { blockHash: pad('c9', 64), transactionHash: TX_NO_RECEIPT }),
+        // a transaction stored without its block hash
+        row(10, 0, { transactionHash: pad('6', 64) }),
+      ],
+    });
+    const query = `module=logs&action=getLogs&address=${FUNGIBLE}&fromBlock=7&toBlock=10`;
+    const time = (height: number) => `0x${(GENESIS_TIME + height * BLOCK_TIME).toString(16)}`;
+    const ofStoredBlock = { gasUsed: '0x5208', gasPrice: '0xb2d05e00' };
+
+    const { body } = await api(query);
+
+    expect(body.result).toMatchObject([
+      // the time is the indexed row's own
+      { blockNumber: '0x7', timeStamp: time(7), gasUsed: '', gasPrice: '' },
+      { blockNumber: '0x8', logIndex: '0x0', timeStamp: time(8), ...ofStoredBlock },
+      { blockNumber: '0x8', logIndex: '0x1', blockHash: '', timeStamp: time(8), ...ofStoredBlock },
+      // the gas price too: on a chain with a base fee it is the price paid in the stored block
+      { blockNumber: '0x9', timeStamp: '', gasUsed: '', gasPrice: '' },
+      { blockNumber: '0xa', timeStamp: time(10), gasUsed: '0x5208', gasPrice: '0x3b9aca00' },
+    ]);
+
+    // a stored block without its time: no time, not 1970
+    await Block.collection.updateOne({ number: 8 }, { $unset: { timestamp: '' } });
+    expect((await api(query)).body.result[1]).toMatchObject({ blockNumber: '0x8', timeStamp: '' });
+  });
+
+  it('reads earliest and latest in any case, and answers an inverted range without looking', async () => {
+    await indexedUpTo(7);
+    await Log.collection.insertMany([storedLog(5, 0), storedLog(6, 0)]);
+    const node = nodeAnswers({ eth_blockNumber: numberToHex(HEAD), eth_getLogs: [nodeLog(9)] });
+    const { body } = await api(
+      `module=logs&action=getLogs&address=${FUNGIBLE}&fromBlock=EARLIEST&toBlock=Latest`
+    );
+    expect(heights(body.result)).toEqual([5, 6, 9]);
+
+    node.mockClear();
+    const marker = vi.spyOn(ScanProgress, 'findOne');
+    const inverted = await api(
+      `module=logs&action=getLogs&address=${FUNGIBLE}&fromBlock=9&toBlock=0x3`
+    );
+    expect(inverted.body).toEqual({ status: '0', message: 'No records found', result: [] });
+    expect(node).not.toHaveBeenCalled();
+    expect(marker).not.toHaveBeenCalled();
+  });
+
+  it('refuses a range reaching more than MAX_NODE_LOG_BLOCKS blocks past the index', async () => {
+    await indexedUpTo(7);
+    const node = nodeAnswers({ eth_blockNumber: numberToHex(5000), eth_getLogs: [] });
+    const marker = vi.spyOn(ScanProgress, 'findOne');
+    const { body } = await api(`module=logs&action=getLogs&address=${FUNGIBLE}&fromBlock=0`);
+    expect(body.status).toBe('0');
+    expect(body.message).toBe(
+      `Logs are indexed up to block 7: ask for at most ${MAX_NODE_LOG_BLOCKS} blocks after it`
+    );
+    expect(node).not.toHaveBeenCalledWith(expect.objectContaining({ method: 'eth_getLogs' }));
+    // nothing was read from the index: the marker is not looked at a second time
+    expect(marker).toHaveBeenCalledTimes(1);
+    // a window just past the index is fine
+    const recent = await api(
+      `module=logs&action=getLogs&address=${FUNGIBLE}&fromBlock=${5000 - MAX_NODE_LOG_BLOCKS + 1}`
+    );
+    expect(recent.body.message).toBe('No records found');
+  });
+
+  it('refuses blocks below the first one this explorer has, and counts earliest from there', async () => {
+    // An explorer that starts at a later block (config.json `startBlock`) has no logs of the
+    // blocks before it. Until 2026-12-13 it answered a range over them from what it had, as if
+    // those blocks held no logs.
+    configured.startBlock = 5;
+    await indexedUpTo(7);
+    await Log.collection.insertMany([storedLog(5, 0), storedLog(6, 0)]);
+    const node = nodeAnswers({});
+    const range = (bounds: string) =>
+      api(`module=logs&action=getLogs&address=${FUNGIBLE}&${bounds}`);
+
+    for (const bounds of ['fromBlock=4&toBlock=6', 'fromBlock=0x0&toBlock=6', 'toBlock=4']) {
+      expect((await range(bounds)).body).toMatchObject({
+        status: '0',
+        message: 'Logs are indexed from block 5: ask from there (earliest)',
+      });
+    }
+    expect(heights((await range('fromBlock=earliest&toBlock=6')).body.result)).toEqual([5, 6]);
+    expect(heights((await range('toBlock=6')).body.result)).toEqual([5, 6]);
+    expect(heights((await range('fromBlock=5&toBlock=6')).body.result)).toEqual([5, 6]);
+    expect(node).not.toHaveBeenCalled();
+  });
+
+  it('refuses a range with a block the index gave up on, and answers the ranges around it', async () => {
+    // The node had no usable receipt for a transaction of block 6, and the index went on
+    // without its logs. Until 2026-12-13 a range over the block was answered as if the
+    // transaction had none.
+    await ScanProgress.collection.insertOne({
+      scanType: 'logs',
+      lastScannedBlock: 7,
+      skipped: [
+        {
+          blockNumber: 6,
+          transactionHash: TX_FAILED,
+          blockHash: pad('b6', 64),
+          reason: 'the node has no receipt for this transaction',
+        },
+        // above the index: the node answers for that block
+        {
+          blockNumber: 9,
+          transactionHash: TX_NO_RECEIPT,
+          blockHash: pad('b9', 64),
+          reason: 'the node has no receipt for this transaction',
+        },
+      ],
+    });
+    await Log.collection.insertMany([storedLog(5, 0), storedLog(7, 0)]);
+    const node = nodeAnswers({ eth_blockNumber: numberToHex(HEAD), eth_getLogs: [nodeLog(9)] });
+    const range = (bounds: string) =>
+      api(`module=logs&action=getLogs&address=${FUNGIBLE}&${bounds}`);
+
+    for (const bounds of ['fromBlock=5&toBlock=7', 'fromBlock=6&toBlock=6', '']) {
+      expect((await range(bounds)).body).toMatchObject({
+        status: '0',
+        message:
+          'Logs of block 6 are not indexed (a receipt could not be read): ask for the blocks before and after it',
+      });
+    }
+    expect(node).not.toHaveBeenCalledWith(expect.objectContaining({ method: 'eth_getLogs' }));
+    expect(heights((await range('fromBlock=0&toBlock=5')).body.result)).toEqual([5]);
+    expect(heights((await range('fromBlock=7&toBlock=10')).body.result)).toEqual([7, 9]);
+  });
+
+  it('answers a range again once the transaction given up on is no longer in that block', async () => {
+    await ScanProgress.collection.insertOne({
+      scanType: 'logs',
+      lastScannedBlock: 7,
+      skipped: [
+        // the block was replaced, and the transaction is stored in the one that took its place
+        { blockNumber: 6, transactionHash: TX_FAILED, blockHash: pad('0b6', 64), reason: 'test' },
+        // the transaction left the chain with its block
+        {
+          blockNumber: 5,
+          transactionHash: pad('99', 64),
+          blockHash: pad('b5', 64),
+          reason: 'test',
+        },
+      ],
+    });
+    await Log.collection.insertMany([storedLog(5, 0), storedLog(6, 0)]);
+    const node = nodeAnswers({});
+
+    const { body } = await api(
+      `module=logs&action=getLogs&address=${FUNGIBLE}&fromBlock=5&toBlock=7`
+    );
+
+    expect(heights(body.result)).toEqual([5, 6]);
+    expect(node).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unfiltered scan, a malformed topic or block and the unsupported "or"', async () => {
     const node = nodeAnswers({ eth_getLogs: [] });
     const unfiltered = await api('module=logs&action=getLogs&fromBlock=1');
     expect(unfiltered.body.message).toBe('Missing address or topic parameter');
     const malformed = await api(`module=logs&action=getLogs&address=${FUNGIBLE}&topic0=0x12`);
     expect(malformed.body.message).toBe('Invalid topic format');
+    const block = await api(`module=logs&action=getLogs&address=${FUNGIBLE}&fromBlock=soon`);
+    expect(block.body.message).toBe('Invalid fromBlock or toBlock');
     const or = await api(
       `module=logs&action=getLogs&address=${FUNGIBLE}&topic0=${TRANSFER_TOPIC}&topic0_1_opr=or`
     );
     expect(or.body.status).toBe('0');
+    const deep = await api(`module=logs&action=getLogs&address=${FUNGIBLE}&page=101&offset=1000`);
+    expect(deep.body.message).toBe('Page too deep: page × offset must not exceed 100000');
     expect(node).not.toHaveBeenCalled();
   });
 
   it('answers an empty result the Etherscan way', async () => {
-    nodeAnswers({ eth_getLogs: [] });
+    nodeAnswers({ eth_blockNumber: numberToHex(HEAD), eth_getLogs: [] });
     const { body } = await api(`module=logs&action=getLogs&address=${FUNGIBLE}`);
     expect(body).toEqual({ status: '0', message: 'No records found', result: [] });
   });
@@ -934,10 +1508,14 @@ describe('further account, token, stats and contract actions', () => {
         SourceCode: 'contract Token {}',
       },
     ]);
+    // an unverified contract answers with its address alone: nothing else of it is read
+    const select = vi.spyOn(mongoose.Query.prototype, 'select');
     const unverified = await api('module=contract&action=listcontracts&filter=unverified');
     expect(unverified.body.result).toEqual([
       { ABI: 'Contract source code not verified', Address: CAROL },
     ]);
+    expect(select).toHaveBeenCalledWith('address verified');
+    select.mockRestore();
     expect(
       (await api('module=contract&action=listcontracts&filter=decompiled')).body.result
     ).toEqual([]);
@@ -1075,5 +1653,154 @@ describe('chainid, gas estimate, token supply history, ethsupply2', () => {
       Eth2Staking: null,
       WithdrawnTotal: null,
     });
+  });
+});
+
+describe('action tables, listcontracts pages and dailytx', () => {
+  it('answers names that only a plain object knows as unknown, not with a 500', async () => {
+    for (const [query, message] of [
+      ['module=constructor&action=x', 'Unknown module'],
+      ['module=__proto__&action=x', 'Unknown module'],
+      ['module=account&action=toString', 'Unknown action'],
+      ['module=account&action=hasOwnProperty', 'Unknown action'],
+      ['module=proxy&action=constructor', 'Unknown action'],
+      // these two reached a call: Object(...) and Object.keys(...) answered, and not with a response
+      ['module=account&action=constructor', 'Unknown action'],
+      ['module=constructor&action=keys', 'Unknown module'],
+    ]) {
+      const { status, body } = await api(query);
+      expect(status).toBe(200);
+      expect(body).toMatchObject({ status: '0', message });
+    }
+  });
+
+  it('counts a listcontracts page of more than 100 rows in the bulk bucket', async () => {
+    const { RATE_LIMITS } = await import('@/lib/security/rate-limits');
+    const ask = (offset?: number) =>
+      GET(
+        new NextRequest(
+          `https://explorer.example/api?module=contract&action=listcontracts${offset ? `&offset=${offset}` : ''}`,
+          { headers: { 'x-client-ip': '203.0.113.251' } }
+        )
+      );
+    // up to 100 rows a page is an ordinary request
+    for (let i = 0; i < RATE_LIMITS.bulk.perMinute + 2; i++) {
+      expect((await ask(100)).status).toBe(200);
+    }
+    // A row carries a whole verified source. The bucket used to start above 1000 rows as for the
+    // other lists, which this list (1000 rows at most) never reached. No offset at all means the
+    // full page.
+    const large = [101, 999, 1000, undefined];
+    for (let i = 0; i < RATE_LIMITS.bulk.perMinute; i++) {
+      expect((await ask(large[i % large.length])).status).toBe(200);
+    }
+    expect((await ask(101)).status).toBe(429);
+    expect((await ask()).status).toBe(429);
+    expect((await ask(100)).status).toBe(200);
+  });
+
+  it('reads a JSON body as text fields, whatever the JSON types', async () => {
+    const post = async (body: unknown) => {
+      ipCounter += 1;
+      const response = await POST(
+        new NextRequest('https://explorer.example/api', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-client-ip': `198.51.${Math.floor(ipCounter / 250)}.${ipCounter % 250}`,
+          },
+          body: JSON.stringify(body),
+        }),
+        undefined
+      );
+      return { status: response.status, body: await response.json() };
+    };
+    // a list or a bare value is not a set of fields
+    for (const body of [['contract'], 'contract', 7, null]) {
+      expect((await post(body)).body.message).toMatch(/^Invalid content type/);
+    }
+    // names that are not text are names nobody knows
+    expect((await post({ module: ['contract'], action: { toString: null } })).body).toMatchObject({
+      status: '0',
+      message: 'Unknown module',
+    });
+    expect(
+      (await post({ module: 'contract', action: 'verifysourcecode', contractaddress: 12345 })).body
+    ).toMatchObject({ status: '0', message: 'Invalid contract address' });
+
+    // flags, counts and an input sent as JSON values instead of their text reach the job as text
+    const target = pad('7e57', 40);
+    const { body } = await post({
+      module: 'contract',
+      action: 'verifysourcecode',
+      contractaddress: target,
+      codeformat: 'solidity-standard-json-input',
+      sourceCode: ['not', 'an', 'input'],
+      compilerversion: 'v0.8.30+commit.73712a01',
+      optimizationUsed: true,
+      runs: 300,
+      evmversion: null,
+    });
+    expect(body).toMatchObject({ status: '1', message: 'OK' });
+    const job = await vi.waitFor(async () => {
+      const stored = await VerificationJob.findOne({ guid: body.result }).lean();
+      expect(stored?.status).toBe('fail');
+      return stored;
+    });
+    expect(job).toMatchObject({
+      address: target,
+      sourceCode: '["not","an","input"]',
+      optimizationUsed: true,
+      runs: 300,
+      evmVersion: '',
+      message: 'Invalid Standard JSON Input format',
+    });
+  });
+
+  it('dailytx says that its count was cut off, not that it failed', async () => {
+    const cutOff = Object.assign(new Error('operation exceeded time limit'), { code: 50 });
+    const aggregate = vi
+      .spyOn(Transaction, 'aggregate')
+      .mockReturnValue({ option: () => Promise.reject(cutOff) } as never);
+    expect(
+      (await api('module=stats&action=dailytx&startdate=2023-03-01&enddate=2023-03-02')).body
+    ).toMatchObject({ status: '0', message: 'Query timed out: narrow the date range' });
+    aggregate.mockReturnValue({ option: () => Promise.reject(new Error('boom')) } as never);
+    expect(
+      (await api('module=stats&action=dailytx&startdate=2023-03-01&enddate=2023-03-02')).body
+    ).toMatchObject({ status: '0', message: 'Error fetching daily transactions' });
+  });
+
+  it('dailytx counts the UTC days from startdate through enddate, at most 366 of them', async () => {
+    const dayStart = Math.floor(GENESIS_TIME / 86_400) * 86_400;
+    const day = new Date(dayStart * 1000).toISOString().slice(0, 10);
+    const before = new Date((dayStart - 86_400) * 1000).toISOString().slice(0, 10);
+    const expected = await Transaction.collection.countDocuments({
+      timestamp: { $gte: dayStart, $lt: dayStart + 86_400 },
+    });
+    expect(expected).toBeGreaterThan(0);
+    const row = { UTCDate: day, unixTimeStamp: String(dayStart), transactionCount: expected };
+    // the end date is a whole day (only its first second used to count)
+    expect(
+      (await api(`module=stats&action=dailytx&startdate=${day}&enddate=${day}`)).body
+    ).toMatchObject({ status: '1', result: [row] });
+    expect(
+      (await api(`module=stats&action=dailytx&startdate=${before}&enddate=${day}&sort=desc`)).body
+        .result
+    ).toEqual([row]);
+    for (const [query, message] of [
+      ['startdate=2025-02-30&enddate=2025-03-01', /YYYY-MM-DD/],
+      ['startdate=yesterday', /YYYY-MM-DD/],
+      [`startdate=${day}&enddate=${before}`, /before startdate/],
+      ['startdate=2024-01-01&enddate=2025-01-01', /at most 366 days/],
+    ] as const) {
+      const { body } = await api(`module=stats&action=dailytx&${query}`);
+      expect(body.status).toBe('0');
+      expect(`${body.message} ${body.result}`).toMatch(message);
+    }
+    // 2024 has 366 days: allowed, and empty here
+    expect(
+      (await api('module=stats&action=dailytx&startdate=2024-01-01&enddate=2024-12-31')).body
+    ).toMatchObject({ status: '1', result: [] });
   });
 });

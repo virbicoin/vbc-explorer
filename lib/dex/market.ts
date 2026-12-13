@@ -492,6 +492,12 @@ export async function poolTrades(
 }
 
 const maxOf = (a: bigint, b: bigint) => (a > b ? a : b);
+/**
+ * Largest / smallest of a non-empty list in one pass: spreading a long list into Math.max /
+ * Math.min overflows the call stack (a busy pool has that many trades in a period).
+ */
+const largest = (values: number[]) => values.reduce((a, b) => (b > a ? b : a));
+const smallest = (values: number[]) => values.reduce((a, b) => (b < a ? b : a));
 
 /** Whether the trader received token0 (a buy of token0) or gave it (a sell). */
 export const boughtToken0 = (trade: Trade): boolean => trade.amount0Out > trade.amount0In;
@@ -550,8 +556,8 @@ export async function poolWindows(
           ? null
           : values.reduce<number>((sum, valueUsd) => sum + (valueUsd ?? 0), 0),
       open,
-      high: rates.length > 0 ? Math.max(...rates) : null,
-      low: rates.length > 0 ? Math.min(...rates) : null,
+      high: rates.length > 0 ? largest(rates) : null,
+      low: rates.length > 0 ? smallest(rates) : null,
       priceChange: change(pool.price, open),
       usdChange0: change(pool.usd0, then?.usd0),
       usdChange1: change(pool.usd1, then?.usd1),
@@ -595,8 +601,8 @@ export async function poolCandles(
     candles.push({
       time,
       open: rates[0],
-      high: Math.max(...rates),
-      low: Math.min(...rates),
+      high: largest(rates),
+      low: smallest(rates),
       close: rates[rates.length - 1],
       volume0: inside.reduce(
         (sum, t) => sum + amount(maxOf(t.amount0In, t.amount0Out), pool.token0.decimals),
@@ -616,7 +622,7 @@ export async function poolCandles(
 /** USD price of a token at each of these times (its reference pools' reserves then). */
 export async function usdPricesAt(token: string, times: number[]): Promise<Array<number | null>> {
   if (times.length === 0) return [];
-  const past = pastMarket(await marketSnapshot(), Math.min(...times));
+  const past = pastMarket(await marketSnapshot(), smallest(times));
   return Promise.all(times.map((time) => past.usdAt(token.toLowerCase(), time)));
 }
 
@@ -627,7 +633,7 @@ export async function usdPricesAt(token: string, times: number[]): Promise<Array
 export async function tvlAt(times: number[]): Promise<number[]> {
   if (times.length === 0) return [];
   const snapshot = await marketSnapshot();
-  const past = pastMarket(snapshot, Math.min(...times));
+  const past = pastMarket(snapshot, smallest(times));
   const pools = snapshot.pools.filter((pool) => pool.anchor !== null);
   const points = await Promise.all(pools.map((pool) => past.timeline(pool.address)));
   return Promise.all(

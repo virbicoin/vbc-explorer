@@ -47,6 +47,15 @@ export class CompilerIntegrityError extends Error {
   }
 }
 
+/** Too many other versions are already waiting to be downloaded; retry later. */
+export class CompilerDownloadBusyError extends Error {
+  readonly retryAfterSeconds = 30;
+  constructor(readonly queued: number) {
+    super(`${queued} compiler downloads are already queued`);
+    this.name = 'CompilerDownloadBusyError';
+  }
+}
+
 /** binaries.soliditylang.org could not be reached or answered unexpectedly. */
 export class CompilerDownloadError extends Error {
   constructor(message: string) {
@@ -228,9 +237,20 @@ export function clearCompilerListCache(): void {
   listCache.clear();
 }
 
+/** list.json downloads under way, by base URL: callers that come meanwhile share them. */
+const listLoading = new Map<string, Promise<SolcList>>();
+
 async function loadList(options: ResolvedOptions): Promise<SolcList> {
   const cached = listCache.get(options.baseUrl);
   if (cached && Date.now() - cached.fetchedAt < LIST_CACHE_TTL_MS) return cached.list;
+  const loading = listLoading.get(options.baseUrl);
+  if (loading) return loading;
+  const task = fetchList(options).finally(() => listLoading.delete(options.baseUrl));
+  listLoading.set(options.baseUrl, task);
+  return task;
+}
+
+async function fetchList(options: ResolvedOptions): Promise<SolcList> {
   const buffer = await fetchBytes(`${options.baseUrl}/list.json`, {
     timeoutMs: options.listTimeoutMs,
     maxBytes: LIST_JSON_MAX_BYTES,
@@ -419,11 +439,22 @@ async function downloadAndVerify(short: string, options: ResolvedOptions): Promi
 
 const inFlight = new Map<string, Promise<CachedCompiler>>();
 let downloadTail: Promise<unknown> = Promise.resolve();
+/** Downloads running or waiting (one runs at a time; each may take COMPILER_DOWNLOAD_TIMEOUT_MS). */
+let downloadsQueued = 0;
+/** Downloads of other versions allowed to wait behind the running one. */
+export const MAX_WAITING_DOWNLOADS = 2;
+
+/** Downloads running or waiting now (tests). */
+export function queuedCompilerDownloads(): number {
+  return downloadsQueued;
+}
 
 /**
  * Path of a verified compiler for `version`, downloading it when the cache
  * does not have it. Concurrent calls for the same version share one promise;
- * downloads of different versions run one after another.
+ * downloads of different versions run one after another, and at most
+ * MAX_WAITING_DOWNLOADS wait (CompilerDownloadBusyError beyond that). Versions
+ * older than 0.4.11 are refused: they cannot read standard JSON input.
  */
 export async function getCompiler(
   version: string,
@@ -431,6 +462,11 @@ export async function getCompiler(
 ): Promise<CachedCompiler> {
   const short = toShortVersion(version);
   const resolved = resolveOptions(options);
+  if (compareVersions(short, OLDEST_STANDARD_JSON_SOLC) < 0) {
+    throw new CompilerVersionError(
+      `solc ${short} cannot compile standard JSON input (${OLDEST_STANDARD_JSON_SOLC} and later can)`
+    );
+  }
   if (resolved.allowedVersions && !resolved.allowedVersions.includes(short)) {
     throw new CompilerVersionError(`solc ${short} is not in compiler.allowedVersions`);
   }
@@ -443,10 +479,21 @@ export async function getCompiler(
     await fsp.mkdir(resolved.cacheDir, { recursive: true });
     const cached = await readVerifiedCache(resolved.cacheDir, short);
     if (cached) return cached;
+    // Only a release takes a place in the queue: a version that is none is refused here, before
+    // it waits. Checked only at its turn, made-up versions would hold the places while a real
+    // download runs, and requests for real releases would be turned away as busy.
+    findReleaseBuild(await loadList(resolved), short);
+    if (downloadsQueued > MAX_WAITING_DOWNLOADS)
+      throw new CompilerDownloadBusyError(downloadsQueued);
+    downloadsQueued += 1;
     const run = () => downloadAndVerify(short, resolved);
     const result = downloadTail.then(run, run);
     downloadTail = result.catch(() => undefined);
-    return result;
+    try {
+      return await result;
+    } finally {
+      downloadsQueued -= 1;
+    }
   })();
   inFlight.set(key, task);
   try {

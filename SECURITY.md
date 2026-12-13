@@ -57,7 +57,7 @@ CMC_API_KEY=your_coinmarketcap_api_key
 
 #### Rate Limiting
 
-API routes apply a limit per client at the top of their handler, with `enforceRateLimit()` or `withRateLimit()` from `lib/security/rate-limits.ts`. A limit is a token bucket keyed on the client IP, which is read from the one trusted header the reverse proxy sets (`TRUSTED_IP_HEADER`, default `X-Client-IP`). Requests without a valid trusted IP share one bucket with a tenth of the limit.
+API routes apply a limit per client at the top of their handler, with `enforceRateLimit()` or `withRateLimit()` from `lib/security/rate-limits.ts`. A limit is a token bucket keyed on the client IP, which is read from the one trusted header the reverse proxy sets (`TRUSTED_IP_HEADER`, default `X-Client-IP`). Requests without a valid trusted IP share one bucket with a tenth of the limit. An IPv6 client is counted by its /64 and an IPv4-mapped IPv6 address as its IPv4 address, so a client cannot step past a limit by changing addresses inside its own network. The table of clients is capped at 50,000 entries (entries not used for two minutes go first, then the least recently used), and the counters behind the abuse warning at 10,000 addresses.
 
 | Bucket | Limit | Routes |
 |--------|-------|--------|
@@ -69,7 +69,8 @@ API routes apply a limit per client at the top of their handler, with `enforceRa
 | `launchpad` | 30/min | Launchpad reads |
 | `relay` | 60/min | `/api/web3relay` |
 | `trace` | 30/min | `/api/v2/transactions/{hash}/raw-trace`, counted besides `api` |
-| `bulk` | 10/min | Etherscan-format list pages of more than 1000 rows, counted besides `api` |
+| `bulk` | 10/min | Etherscan-format list pages of more than 1000 rows (`listcontracts`: more than 100), counted besides `api` |
+| `scan` | 10/min | `GET /api/address/[address]/export` (CSV) and `GET /api/address/[address]/approvals` |
 
 A client over a limit gets `429` with `Retry-After`, in the error shape of the API family it asked: `{ error, retryAfter }` by default, `{ message }` for the Blockscout v2 routes, the Etherscan envelope for `/api?module=...`, and GeckoTerminal's `{ errors: [{ status, title }] }` under `/api/dex/geckoterminal`.
 

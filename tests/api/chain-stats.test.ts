@@ -23,15 +23,23 @@ vi.mock('@/lib/web3/provider', async (original) => ({
   }),
 }));
 vi.mock('@/lib/supply', () => ({ calculateTotalSupply: async () => 1_000_000 }));
-// config.json's `network.blockTime` (none unless a test sets one; a local config.json may have one)
-const settings = vi.hoisted(() => ({ blockTime: undefined as number | undefined }));
+// config.json's `network.blockTime` (none unless a test sets one; a local config.json may have
+// one) and `startBlock` (0 unless a test sets one)
+const settings = vi.hoisted(() => ({
+  blockTime: undefined as number | undefined,
+  startBlock: 0,
+}));
 vi.mock('@/lib/config', async (original) => {
   const actual = await original<typeof import('@/lib/config')>();
   return {
     ...actual,
     loadConfig: () => {
       const config = actual.loadConfig();
-      return { ...config, network: { ...config.network, blockTime: settings.blockTime } };
+      return {
+        ...config,
+        startBlock: settings.startBlock,
+        network: { ...config.network, blockTime: settings.blockTime },
+      };
     },
   };
 });
@@ -84,6 +92,7 @@ beforeEach(async () => {
   clearChainStatsCache();
   node.gasPrice = '0x77359400';
   settings.blockTime = undefined;
+  settings.startBlock = 0;
   database.away = false;
 });
 
@@ -234,6 +243,44 @@ describe('the logs of the transaction API', () => {
     const { logs } = await tx();
     expect(logs.map((entry: { logIndex: number }) => entry.logIndex)).toEqual([1, 3]);
     expect(logs[0]).toMatchObject({ address: MINER_B, data: '0x01', topics: [pad('e1', 64)] });
+  });
+
+  it('are not known for a transaction the index gave up on, while that still stands', async () => {
+    // Until 2026-12-13 the answer was an empty list: "this transaction has no logs".
+    const skipped = (entries: object[]) =>
+      ScanProgress.collection.updateOne(
+        { scanType: 'logs' },
+        { $set: { lastScannedBlock: 12, skipped: entries } },
+        { upsert: true }
+      );
+    const entry = { blockNumber: 12, transactionHash: txHash(1), reason: 'no receipt' };
+
+    // its receipt could not be read in the block it is stored in (the hash in another case)
+    await skipped([{ ...entry, blockHash: pad('B12', 64) }]);
+    expect((await tx()).logs).toBeNull();
+
+    // Given up on in a block it is no longer in: that says nothing of the block it is in now.
+    // And another transaction of its block that was given up on: this one's logs were read.
+    await Transaction.collection.insertOne({
+      hash: txHash(2),
+      blockNumber: 12,
+      blockHash: pad('b12', 64),
+      transactionIndex: 1,
+    });
+    await skipped([
+      { ...entry, blockHash: pad('0ff', 64) },
+      { ...entry, transactionHash: txHash(2), blockHash: pad('b12', 64) },
+    ]);
+    expect((await tx()).logs).toEqual([]);
+  });
+
+  it('are not known below the block the history of this explorer starts at', async () => {
+    // the index starts at config.json startBlock: a marker past the block does not say it was read
+    await ScanProgress.collection.insertOne({ scanType: 'logs', lastScannedBlock: 20 });
+    settings.startBlock = 13;
+    expect((await tx()).logs).toBeNull();
+    settings.startBlock = 12;
+    expect((await tx()).logs).toEqual([]);
   });
 });
 

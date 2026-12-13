@@ -26,6 +26,7 @@ import {
   type GethCallFrame,
 } from '@/lib/sync/internal-transactions';
 import {
+  blockArgument,
   claimRange,
   completeRange,
   firstMissingBlock,
@@ -34,9 +35,15 @@ import {
   recordSkipped,
   resetRangeScan,
   rewindRangeScans,
+  skippedHeights,
   storedRange,
+  type SkippedTransaction,
 } from '@/lib/sync/range-scan';
-import { indexToConfirmedHead, type TraceAttempts } from '../../tools/internal-txs';
+import {
+  indexToConfirmedHead,
+  main as internalTransactionsMain,
+  type TraceAttempts,
+} from '../../tools/internal-txs';
 
 interface Fixture {
   transaction: {
@@ -402,6 +409,41 @@ describe('range scan marker', () => {
     expect(after.generation).toBe((state.generation ?? 0) + 1);
   });
 
+  it('takes the announcement back with the rewind: one bump for one rewrite', async () => {
+    // Until 2026-12-13 the announcement stayed, and every later rewrite of a height below it
+    // (the second rewind of the same rewrite included) bumped the marker again until the job
+    // announced or completed its next range.
+    await resetRangeScan(SCAN, 41); // marker 40
+    const state = await loadRangeScan(SCAN);
+    await claimRange(SCAN, state, 100);
+    expect(await rewindRangeScans(60)).toBe(1);
+    expect(await rewindRangeScans(60)).toBe(0);
+    expect(await rewindRangeScans(80)).toBe(0);
+    expect(await ScanProgress.collection.findOne({ scanType: SCAN })).toMatchObject({
+      lastScannedBlock: 40,
+      inFlightTo: null,
+      generation: (state.generation ?? 0) + 1,
+    });
+    // the job that made the announcement is told all the same
+    expect(await completeRange(SCAN, state, 100)).toBe(false);
+  });
+
+  it('keeps the higher of two announcements made from the same marker', async () => {
+    // The job and its CLI can go over one marker at once. Until 2026-12-13 the later, shorter
+    // announcement replaced the earlier one, and a rewrite above it no longer reached the reader
+    // of the longer range.
+    await resetRangeScan(SCAN, 11); // marker 10
+    const state = await loadRangeScan(SCAN);
+    expect(await claimRange(SCAN, state, 20)).toBe(true);
+    expect(await claimRange(SCAN, state, 15)).toBe(true);
+    expect(await ScanProgress.collection.findOne({ scanType: SCAN })).toMatchObject({
+      inFlightTo: 20,
+    });
+    expect(await rewindRangeScans(18)).toBe(1);
+    expect(await completeRange(SCAN, state, 20)).toBe(false);
+    expect(await completeRange(SCAN, state, 15)).toBe(false);
+  });
+
   it('rewinds a marker past the rewritten height and ignores heights above the range', async () => {
     await resetRangeScan(SCAN, 501); // marker 500
     expect(await rewindRangeScans(900)).toBe(0);
@@ -410,21 +452,145 @@ describe('range scan marker', () => {
     expect((await loadRangeScan(SCAN)).lastScannedBlock).toBe(299);
   });
 
+  /** A stored transaction: a skip stands only while its transaction is stored where it says. */
+  const storeTransaction = (hash: string, blockNumber: number, blockHash: string) =>
+    Transaction.collection.insertOne({ hash, blockNumber, blockHash, transactionIndex: 0 });
+
   it('remembers skipped transactions', async () => {
+    await storeTransaction('0xaa', 5, '0xb5');
     await loadRangeScan(SCAN);
     await recordSkipped(SCAN, { blockNumber: 5, transactionHash: '0xaa', reason: 'test' });
     expect([...(await loadSkipped(SCAN))]).toEqual(['0xaa']);
   });
 
+  it('lets a skip stand only while its transaction is stored in the block the skip names', async () => {
+    // Until 2026-12-13 a skip was a transaction hash for good: given up on in an orphan, the
+    // transaction stayed left out of the canonical block that held it too.
+    await storeTransaction('0xaa', 5, '0xB5');
+    await storeTransaction('0xbb', 6, '0xb6new');
+    await storeTransaction('0xdd', 8, '0xb8');
+    await storeTransaction('0xee', 10, '0xb10');
+    await loadRangeScan(SCAN);
+    const skip = (blockNumber: number, transactionHash: string, blockHash?: string) =>
+      recordSkipped(SCAN, {
+        blockNumber,
+        transactionHash,
+        ...(blockHash ? { blockHash } : {}),
+        reason: 'test',
+      });
+    await skip(5, '0xaa', '0xb5'); // stored in that block
+    await skip(6, '0xbb', '0xb6old'); // stored in another block by now
+    await skip(7, '0xcc', '0xb7'); // not stored any more
+    // entries from before 2026-12-13 name the height only
+    await skip(8, '0xdd'); // stored at that height
+    await skip(9, '0xee'); // stored at another height by now
+
+    expect([...(await loadSkipped(SCAN))].sort()).toEqual(['0xaa', '0xdd']);
+
+    const entries = ((await ScanProgress.collection.findOne({ scanType: SCAN }))?.skipped ??
+      []) as SkippedTransaction[];
+    expect(entries).toHaveLength(5);
+    expect(await skippedHeights(entries, 0, 100)).toEqual([5, 8]);
+    expect(await skippedHeights(entries, 6, 7)).toEqual([]);
+    expect(await skippedHeights(entries, 8, 9)).toEqual([8]);
+  });
+
+  it('gives the hashes of the skipped transactions in lower case', async () => {
+    // the indexers look a transaction up by its lower-case hash, whatever an entry spells
+    await storeTransaction('0xaa', 5, '0xb5');
+    await ScanProgress.collection.insertOne({
+      scanType: SCAN,
+      lastScannedBlock: 9,
+      skipped: [{ blockNumber: 5, transactionHash: '0xAA', blockHash: '0xB5', reason: 'test' }],
+    });
+    expect([...(await loadSkipped(SCAN))]).toEqual(['0xaa']);
+    // the entry stands for the readers that go by its height too (getLogs)
+    const entries = ((await ScanProgress.collection.findOne({ scanType: SCAN }))?.skipped ??
+      []) as SkippedTransaction[];
+    expect(await skippedHeights(entries, 0, 9)).toEqual([5]);
+  });
+
   it('forgets the skipped transactions a restart covers, so they are tried again', async () => {
+    await storeTransaction('0xaa', 5, '0xb5');
+    await storeTransaction('0xbb', 50, '0xb50');
     await loadRangeScan(SCAN);
     await recordSkipped(SCAN, { blockNumber: 5, transactionHash: '0xaa', reason: 'test' });
     await recordSkipped(SCAN, { blockNumber: 50, transactionHash: '0xbb', reason: 'test' });
+    expect([...(await loadSkipped(SCAN))].sort()).toEqual(['0xaa', '0xbb']);
     await resetRangeScan(SCAN, 10);
     expect([...(await loadSkipped(SCAN))]).toEqual(['0xaa']);
     await resetRangeScan(SCAN, 0);
     expect([...(await loadSkipped(SCAN))]).toEqual([]);
   });
+
+  it('moves a marker back only, when told so', async () => {
+    // the log CLI's --from: a marker put above what was read would count unread blocks as read
+    const marker = () => ScanProgress.collection.findOne({ scanType: SCAN });
+    await resetRangeScan(SCAN, 101); // marker 100
+    const state = await loadRangeScan(SCAN);
+    await claimRange(SCAN, state, 150);
+
+    // ahead: refused, and the marker is left as it was, with its announcement
+    expect(await resetRangeScan(SCAN, 102, { backOnly: true })).toBe(false);
+    expect(await marker()).toMatchObject({
+      lastScannedBlock: 100,
+      inFlightTo: 150,
+      generation: state.generation,
+    });
+
+    // block 100 is read: the next run may start at 101
+    expect(await resetRangeScan(SCAN, 101, { backOnly: true })).toBe(true);
+    expect(await marker()).toMatchObject({
+      lastScannedBlock: 100,
+      inFlightTo: null,
+      generation: (state.generation ?? 0) + 1,
+    });
+
+    expect(await resetRangeScan(SCAN, 50, { backOnly: true })).toBe(true);
+    expect((await loadRangeScan(SCAN)).lastScannedBlock).toBe(49);
+    // where the marker stood before no longer counts
+    expect(await resetRangeScan(SCAN, 95, { backOnly: true })).toBe(false);
+    expect((await loadRangeScan(SCAN)).lastScannedBlock).toBe(49);
+  });
+
+  it('creates no marker when it may only move one back, and places one anywhere otherwise', async () => {
+    expect(await resetRangeScan(SCAN, 1, { backOnly: true })).toBe(false);
+    expect(await resetRangeScan(SCAN, 0, { backOnly: true })).toBe(false);
+    expect(await ScanProgress.collection.findOne({ scanType: SCAN })).toBeNull();
+
+    expect(await resetRangeScan(SCAN, 500)).toBe(true);
+    expect((await loadRangeScan(SCAN)).lastScannedBlock).toBe(499);
+    expect(await resetRangeScan(SCAN, 900)).toBe(true);
+    expect((await loadRangeScan(SCAN)).lastScannedBlock).toBe(899);
+  });
+
+  it('reads a block number from the arguments of a tool, digits only', () => {
+    expect(blockArgument(['--once'], '--from')).toBeUndefined();
+    expect(blockArgument(['--from', '0', '--once'], '--from')).toBe(0);
+    expect(blockArgument(['--once', '--from', '3400000'], '--from')).toBe(3_400_000);
+    // Until 2026-12-13 parseInt read these: 0x64 as block 0 (the whole history again), 100abc as
+    // block 100; and a flag that came last, without its value, was passed over.
+    const refused = ['0x64', '100abc', '1e6', '-1', '1.5', ' 7', '', '--once', '9007199254740993'];
+    for (const value of refused) {
+      expect(() => blockArgument(['--from', value], '--from')).toThrow(
+        '--from needs a block number'
+      );
+    }
+    expect(() => blockArgument(['--once', '--from'], '--from')).toThrow(
+      '--from needs a block number'
+    );
+  });
+
+  it('has the internal transaction CLI read its --from that way', async () => {
+    await resetRangeScan(SCAN, 101); // marker 100
+    await expect(internalTransactionsMain(['--from', '0x64', '--once'])).rejects.toThrow(
+      '--from needs a block number'
+    );
+    await expect(internalTransactionsMain(['--once', '--from'])).rejects.toThrow(
+      '--from needs a block number'
+    );
+    expect((await loadRangeScan(SCAN)).lastScannedBlock).toBe(100);
+  }, 30_000);
 });
 
 describe('indexToConfirmedHead (tools/internal-txs.ts)', () => {
@@ -535,6 +701,83 @@ describe('indexToConfirmedHead (tools/internal-txs.ts)', () => {
     const later = await indexToConfirmedHead(source, options);
     expect(later.pending).toBeNull();
     expect([...(await loadSkipped('internal-transactions'))]).toEqual([swap.transaction.hash]);
+  });
+
+  it('counts the failures of a transaction in the block it is in: in another one it starts again', async () => {
+    // Until 2026-12-13 the count went by the hash alone: a transaction that had failed for ten
+    // minutes in an orphan was given up on at its first failure in the block that replaced it.
+    const source = new FakeTraceSource();
+    source.cannotTrace.add(swap.transaction.hash);
+    const height = heightOf(swap.transaction.blockNumber);
+    const attempts = new Map<string, TraceAttempts>([
+      [swap.transaction.hash, { blockNumber: height, blockHash: '0xanother', count: 5, since: 0 }],
+    ]);
+    const clock = 20 * MINUTE;
+
+    const result = await indexToConfirmedHead(source, {
+      confirmations: CONFIRMATIONS,
+      attempts,
+      now: () => clock,
+    });
+
+    expect(result.pending?.transactionHash).toBe(swap.transaction.hash);
+    expect(attempts.get(swap.transaction.hash)).toEqual({
+      blockNumber: height,
+      blockHash: swap.transaction.blockHash.toLowerCase(),
+      count: 1,
+      since: clock,
+    });
+    expect([...(await loadSkipped('internal-transactions'))]).toEqual([]);
+  });
+
+  it('traces a transaction it had given up on once its block was replaced, within the same run', async () => {
+    // Until 2026-12-13 the skips were read once a run and went by the hash alone: a transaction
+    // given up on in an orphan stayed left out of the block that took the orphan's place.
+    const height = heightOf(swap.transaction.blockNumber);
+    const replacement = `0x${'be'.repeat(32)}`;
+    await ScanProgress.collection.insertOne({
+      scanType: 'internal-transactions',
+      lastScannedBlock: -1,
+      skipped: [
+        {
+          blockNumber: height,
+          transactionHash: swap.transaction.hash,
+          blockHash: swap.transaction.blockHash,
+          reason: 'test',
+        },
+      ],
+    });
+    // while the first range is read, the swap's block is replaced by one that holds it too
+    const source = new FakeTraceSource();
+    const trace = source.traceTransaction.bind(source);
+    let replaced = false;
+    source.traceTransaction = async (hash: string) => {
+      if (!replaced) {
+        replaced = true;
+        await Transaction.collection.updateOne(
+          { hash: swap.transaction.hash },
+          { $set: { blockHash: replacement } }
+        );
+        source.traces.set(
+          swap.transaction.hash,
+          swap.traces.map((frame) => ({ ...frame, blockHash: replacement }))
+        );
+        await rewindRangeScans(height);
+      }
+      return trace(hash);
+    };
+
+    const result = await indexToConfirmedHead(source, { confirmations: CONFIRMATIONS });
+
+    expect(replaced).toBe(true);
+    expect(result.pending).toBeNull();
+    expect(result.lastScannedBlock).toBe(HEAD - CONFIRMATIONS - 1);
+    const frames = (await InternalTransaction.find({
+      transactionHash: swap.transaction.hash,
+    }).lean()) as Array<{ blockHash?: string }>;
+    expect(frames).toHaveLength(12);
+    expect([...new Set(frames.map((frame) => frame.blockHash))]).toEqual([replacement]);
+    expect(await InternalTransaction.countDocuments({})).toBe(19);
   });
 
   it('forgets the failures of a transaction once it was traced', async () => {

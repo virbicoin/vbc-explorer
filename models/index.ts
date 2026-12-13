@@ -252,11 +252,12 @@ export interface IInternalTransaction extends Document {
 }
 
 /**
- * Progress markers (collection `scan_progress`): `tokens` (tools/tokens.ts),
- * `sync` (live listener position), `reorg-pending` (reorg deeper than
- * maxReorgDepth, with the range in `meta`), `repair` (tools/repair-chain.ts),
- * `internal-transactions` (tools/internal-txs.ts) and `erc1155` (tools/tokens.ts),
- * the last two with the range fields of lib/sync/range-scan.ts.
+ * Progress markers (collection `scan_progress`): `sync` (live listener position),
+ * `reorg-pending` (reorg deeper than maxReorgDepth, with the range in `meta`), `repair`
+ * (tools/repair-chain.ts), `richlist`, `launchpad-sync`, `uncle-rewards`, and the markers with
+ * the range fields of lib/sync/range-scan.ts: `internal-transactions` (tools/internal-txs.ts),
+ * `logs` (tools/logs.ts), `erc1155` and `tokens` (tools/tokens.ts). `replacing` is no marker: its
+ * `pending` lists the heights replaceBlock() is rewriting (lib/sync/range-scan.ts).
  */
 export interface IScanProgress extends Document {
   scanType: string;
@@ -265,7 +266,15 @@ export interface IScanProgress extends Document {
   meta?: Record<string, unknown> | null;
   generation?: number;
   inFlightTo?: number | null;
-  skipped?: Array<{ blockNumber: number; transactionHash: string; reason: string; at?: Date }>;
+  skipped?: Array<{
+    blockNumber: number;
+    transactionHash: string;
+    blockHash?: string;
+    reason: string;
+    at?: Date;
+  }>;
+  /** `owner`: the process that placed the hold. */
+  pending?: Array<{ height: number; at: Date; owner?: string }>;
 }
 
 export interface IMarket extends Document {
@@ -504,16 +513,18 @@ const InternalTransactionSchema = new Schema(
 // Scan Progress Schema (collection `scan_progress`; tools/tokens.ts)
 const ScanProgressSchema = new Schema(
   {
-    scanType: { type: String, index: { unique: true } }, // 'tokens' | 'sync' | 'reorg-pending' | 'repair' | 'launchpad-sync' | 'internal-transactions' | 'erc1155'
+    scanType: { type: String, index: { unique: true } }, // the values: IScanProgress above
     lastScannedBlock: { type: Number, default: 0 },
     lastUpdateTime: { type: Date, default: Date.now },
     meta: { type: Schema.Types.Mixed, default: null },
-    // Range indexers only (lib/sync/range-scan.ts): bumped by replaceBlock() when it rewrites
-    // a height the indexer covered or is working on, the end of that working range, and the
+    // Range markers only (lib/sync/range-scan.ts): bumped by replaceBlock() when it rewrites
+    // a height the job covered or is working on, the end of that working range, and the
     // transactions it gave up on.
     generation: Number,
     inFlightTo: Number,
     skipped: { type: [Schema.Types.Mixed], default: undefined },
+    // 'replacing' only: the heights being rewritten
+    pending: { type: [Schema.Types.Mixed], default: undefined },
   },
   { collection: 'scan_progress' }
 );

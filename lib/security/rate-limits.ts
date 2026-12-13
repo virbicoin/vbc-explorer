@@ -20,8 +20,6 @@ import { checkRateLimit, getClientIp, getSecurityHeaders } from './validation';
 export interface RateLimitBucketConfig {
   /** Requests per minute per client IP (token bucket: burst = perMinute, refill = perMinute/60 per second). */
   perMinute: number;
-  /** Name of a process-wide mutex that serializes the handler (solc compiles synchronously). */
-  exclusive?: string;
 }
 
 /** Bucket name → limit. Add a bucket here before using it in a route. */
@@ -47,10 +45,17 @@ export const RATE_LIMITS = {
   trace: { perMinute: 30 },
   /**
    * Etherscan-format list actions asked for more than 1000 rows per page (the format
-   * allows 10000, and clients stop paging when a page comes back short). Counted in
-   * addition to `api`.
+   * allows 10000, and clients stop paging when a page comes back short); listcontracts, whose
+   * rows carry whole sources, for more than 100. Counted in addition to `api`.
    */
   bulk: { perMinute: 10 },
+  /**
+   * Requests that read a whole history at once: the CSV export of an address (up to 5000 rows)
+   * and the token approvals scan (the node's eth_getLogs over every block). Both were first
+   * written as checkRateLimit(key, 60, n), meant as "n a minute" and in fact a burst of 60
+   * refilled n times a second; the approvals scan had since been counted in `api`.
+   */
+  scan: { perMinute: 10 },
 } as const satisfies Record<string, RateLimitBucketConfig>;
 
 export type RateLimitBucket = keyof typeof RATE_LIMITS;
@@ -73,6 +78,13 @@ export interface EnforceRateLimitOptions {
 const deniedByIp = new Map<string, { count: number; windowStart: number; warned: boolean }>();
 const ABUSE_WINDOW_MS = 60_000;
 export const ABUSE_THRESHOLD = 20;
+/** Addresses whose denials are counted at one time. */
+export const MAX_DENIED_IPS = 10_000;
+
+/** Number of addresses with counted denials (tests). */
+export function deniedIpCount(): number {
+  return deniedByIp.size;
+}
 
 /** Number of 429s this IP received in the current one-minute window (across buckets). */
 export function getDeniedInCurrentWindow(ip: string, now = Date.now()): number {
@@ -85,6 +97,9 @@ function recordDenial(ip: string, bucket: string, now = Date.now()): void {
   let entry = deniedByIp.get(ip);
   if (!entry || now - entry.windowStart >= ABUSE_WINDOW_MS) {
     entry = { count: 0, windowStart: now, warned: false };
+    // An address that starts a new minute goes to the end: the map stays in the order the
+    // minutes started, which is the order the trimming below takes the entries in.
+    deniedByIp.delete(ip);
     deniedByIp.set(ip, entry);
   }
   entry.count += 1;
@@ -98,9 +113,23 @@ function recordDenial(ip: string, bucket: string, now = Date.now()): void {
       lastBucket: bucket,
     });
   }
-  if (deniedByIp.size > 10_000) {
+  if (deniedByIp.size > MAX_DENIED_IPS) {
+    // The minutes that are over are at the front (see above): the walk stops at the first one
+    // still running, so it reads no more than it removes.
     for (const [key, value] of deniedByIp) {
-      if (now - value.windowStart >= ABUSE_WINDOW_MS) deniedByIp.delete(key);
+      if (now - value.windowStart < ABUSE_WINDOW_MS) break;
+      deniedByIp.delete(key);
+    }
+    // Denials from more addresses than that within one minute: nothing has expired, and without
+    // a hard limit the map grew with the flood and was walked from end to end on every denial.
+    // The oldest go (their address loses its count towards the warning, nothing else).
+    if (deniedByIp.size > MAX_DENIED_IPS) {
+      let excess = deniedByIp.size - Math.floor(MAX_DENIED_IPS * 0.9);
+      for (const key of deniedByIp.keys()) {
+        if (excess <= 0) break;
+        deniedByIp.delete(key);
+        excess -= 1;
+      }
     }
   }
 }
@@ -167,38 +196,13 @@ function safePath(request: Request): string {
 }
 
 // ---------------------------------------------------------------------------
-// Mutex for handlers that must not run concurrently (solc compiles synchronously
-// and blocks the event loop; serializing keeps one compile from starving others).
-
-const mutexTails = new Map<string, Promise<void>>();
-
-/** Run `fn` after every previously queued call with the same `name` has finished. */
-export async function runExclusive<T>(name: string, fn: () => Promise<T>): Promise<T> {
-  const previous = mutexTails.get(name) ?? Promise.resolve();
-  let release!: () => void;
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  mutexTails.set(
-    name,
-    previous.then(() => current)
-  );
-  await previous;
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (mutexTails.get(name) === current) mutexTails.delete(name);
-  }
-}
-
 type RouteHandler<Req extends Request, Ctx> = (
   request: Req,
   context: Ctx
 ) => Promise<Response> | Response;
 
 /**
- * Wrap a route handler with a bucket (and the bucket's mutex, when it has one).
+ * Wrap a route handler with a bucket.
  *
  *   export const POST = withRateLimit('verify', async (request: NextRequest) => { ... });
  */
@@ -207,11 +211,9 @@ export function withRateLimit<Req extends Request = Request, Ctx = unknown>(
   handler: RouteHandler<Req, Ctx>,
   options: EnforceRateLimitOptions = {}
 ): (request: Req, context: Ctx) => Promise<Response> {
-  const exclusive = (RATE_LIMITS[bucket] as RateLimitBucketConfig).exclusive;
   return async (request, context) => {
     const limited = enforceRateLimit(request, bucket, options);
     if (limited) return limited;
-    if (exclusive) return runExclusive(exclusive, async () => handler(request, context));
     return handler(request, context);
   };
 }

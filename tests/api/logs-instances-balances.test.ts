@@ -11,7 +11,12 @@ import { Block, Log, ScanProgress, Token, TokenTransfer, Transaction } from '@/m
 import { getClient } from '@/lib/web3/provider';
 import { indexLogs, type RawReceipt, type ReceiptSource } from '@/lib/sync/logs';
 import { rewindRangeScans } from '@/lib/sync/range-scan';
-import { indexLogsToConfirmedHead } from '@/tools/logs';
+import {
+  indexLogsToConfirmedHead,
+  main as logsMain,
+  restartLogIndex,
+  type ReceiptAttempts,
+} from '@/tools/logs';
 import { GET as addressLogsGet } from '@/app/api/v2/addresses/[address]/logs/route';
 import { GET as tabsGet } from '@/app/api/v2/addresses/[address]/tabs-counters/route';
 import { GET as transfersGet } from '@/app/api/v2/token-transfers/route';
@@ -32,6 +37,19 @@ vi.mock('@/lib/services/nft-metadata.service', async (original) => ({
     tokenURI: `https://meta.example/${tokenId}`,
   })),
 }));
+
+/** config.json values a test sets for itself (`startBlock`: where the explorer's history starts). */
+const configured = vi.hoisted(() => ({ startBlock: undefined as number | undefined }));
+vi.mock('@/lib/config', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/config')>();
+  return {
+    ...actual,
+    readConfig: () =>
+      configured.startBlock === undefined
+        ? actual.readConfig()
+        : { ...actual.readConfig(), startBlock: configured.startBlock },
+  };
+});
 
 let mongod: MongoMemoryServer;
 let ipCounter = 0;
@@ -130,7 +148,10 @@ beforeEach(async () => {
   );
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  configured.startBlock = undefined;
+});
 
 describe('log indexer', () => {
   it('stores the logs of a range from receipts, with the stored block and time', async () => {
@@ -203,7 +224,7 @@ describe('log indexer', () => {
       [txHash(4), receipt(4, 6, [])],
       [txHash(5), receipt(5, 20, [[CONTRACT, [TOPIC]]])],
     ]);
-    const attempts = new Map<string, number>();
+    const attempts = new Map<string, ReceiptAttempts>();
     for (let run = 0; run < 3; run++) {
       await indexLogsToConfirmedHead(source(receipts), { confirmations: 12, attempts });
     }
@@ -224,6 +245,77 @@ describe('log indexer', () => {
       unknown
     >;
     expect(rewound.lastScannedBlock).toBe(5);
+  });
+
+  it('reads a transaction it had given up on once its block was replaced, within the same run', async () => {
+    // Until 2026-12-13 the skips were read once a run and went by the hash alone: a transaction
+    // given up on in an orphan stayed left out of the block that took the orphan's place.
+    const replacement = pad('b4b', 64);
+    const receipts = new Map<string, RawReceipt | null>([
+      [txHash(1), receipt(1, 2, [[CONTRACT, [TOPIC]]])],
+      // the node has the transaction in the block that replaces block 4
+      [txHash(2), receipt(2, 4, [[CONTRACT, [OTHER_TOPIC]]], replacement)],
+      [txHash(3), receipt(3, 6, [])],
+      [txHash(4), receipt(4, 6, [])],
+    ]);
+    await ScanProgress.collection.insertOne({
+      scanType: 'logs',
+      lastScannedBlock: -1,
+      skipped: [
+        { blockNumber: 4, transactionHash: txHash(2), blockHash: blockHash(4), reason: 'test' },
+      ],
+    });
+    // while the first range is read, block 4 is replaced by one that holds the same transaction
+    let replaced = false;
+    const during: ReceiptSource = {
+      receipt: async (hash) => {
+        if (!replaced) {
+          replaced = true;
+          await Transaction.collection.updateOne(
+            { hash: txHash(2) },
+            { $set: { blockHash: replacement } }
+          );
+          await rewindRangeScans(4);
+        }
+        return receipts.get(hash) ?? null;
+      },
+    };
+
+    const result = await indexLogsToConfirmedHead(during, { confirmations: 12 });
+
+    expect(result.pending).toBeNull();
+    expect(result.lastScannedBlock).toBe(16);
+    const logs = await Log.find({ blockNumber: 4 }).lean();
+    expect(logs.map((log) => [log.transactionHash, log.blockHash, log.topics])).toEqual([
+      [txHash(2), replacement, [OTHER_TOPIC]],
+    ]);
+  });
+
+  it('counts the failures of a transaction in the block it is in: in another one it starts again', async () => {
+    const receipts = new Map<string, RawReceipt | null>([
+      [txHash(1), receipt(1, 2, [])],
+      [txHash(2), null],
+    ]);
+    const attempts = new Map<string, ReceiptAttempts>([
+      // failed twice while it was in another block at this height
+      [txHash(2), { blockNumber: 4, blockHash: pad('0b4', 64), count: 2 }],
+      // failed twice, and has a receipt now
+      [txHash(1), { blockNumber: 2, blockHash: blockHash(2), count: 2 }],
+    ]);
+
+    const result = await indexLogsToConfirmedHead(source(receipts), {
+      confirmations: 12,
+      attempts,
+    });
+
+    // one failure in this block: not given up on
+    expect(result.pending).toMatchObject({ transactionHash: txHash(2), blockHash: blockHash(4) });
+    expect([...attempts]).toEqual([
+      [txHash(2), { blockNumber: 4, blockHash: blockHash(4), count: 1 }],
+    ]);
+    const marker = await ScanProgress.collection.findOne({ scanType: 'logs' });
+    expect(marker?.lastScannedBlock).toBe(3);
+    expect(marker?.skipped ?? []).toEqual([]);
   });
 
   it('does not record a range as done whose blocks a backfill has yet to store', async () => {
@@ -263,6 +355,107 @@ describe('log indexer', () => {
     await indexLogsToConfirmedHead(source(receipts), { confirmations: 12 });
     expect(await marker()).toBe(16);
   });
+
+  const logsMarker = () => ScanProgress.collection.findOne({ scanType: 'logs' });
+
+  it('reads again from an earlier block on --from, and never skips ahead', async () => {
+    // Until 2026-12-13 --from put the marker wherever it said: above what the index had read,
+    // the blocks in between counted as read, and getLogs answered them as blocks without logs.
+    await ScanProgress.collection.insertOne({
+      scanType: 'logs',
+      lastScannedBlock: 16,
+      generation: 2,
+      inFlightTo: 20,
+      skipped: [
+        { blockNumber: 4, transactionHash: txHash(2), reason: 'test' },
+        { blockNumber: 6, transactionHash: txHash(3), reason: 'test' },
+      ],
+    });
+
+    await expect(restartLogIndex(18, 0)).rejects.toThrow(
+      '--from 18 would skip blocks: the log index has not read block 17'
+    );
+    expect(await logsMarker()).toMatchObject({
+      lastScannedBlock: 16,
+      generation: 2,
+      inFlightTo: 20,
+    });
+    expect((await logsMarker())?.skipped).toHaveLength(2);
+
+    // the block after the last one read: the marker stays where it is
+    await restartLogIndex(17, 0);
+    expect(await logsMarker()).toMatchObject({
+      lastScannedBlock: 16,
+      generation: 3,
+      inFlightTo: null,
+    });
+
+    // back: what was given up on from there on is forgotten, so that the run tries it again
+    await restartLogIndex(5, 0);
+    expect(await logsMarker()).toMatchObject({ lastScannedBlock: 4, generation: 4 });
+    expect((await logsMarker())?.skipped).toEqual([expect.objectContaining({ blockNumber: 4 })]);
+
+    // and it does not go ahead of where it stands now
+    await expect(restartLogIndex(10, 0)).rejects.toThrow('has not read block 9');
+    expect(await logsMarker()).toMatchObject({ lastScannedBlock: 4, generation: 4 });
+  });
+
+  it('starts over on --from at or below the first block of the history', async () => {
+    // nothing read yet: block 0 is the start, and any later block would skip
+    await expect(restartLogIndex(1, 0)).rejects.toThrow('has not read block 0');
+    expect(await logsMarker()).toBeNull();
+    await restartLogIndex(0, 0);
+    expect(await logsMarker()).toMatchObject({ lastScannedBlock: -1 });
+    await expect(restartLogIndex(1, 0)).rejects.toThrow('has not read block 0');
+
+    // A history that starts at block 500 (config.json startBlock): the marker is not put at
+    // 499, as if the blocks below had been read.
+    await restartLogIndex(500, 500);
+    expect(await logsMarker()).toMatchObject({ lastScannedBlock: -1 });
+    await restartLogIndex(100, 500);
+    expect(await logsMarker()).toMatchObject({ lastScannedBlock: -1 });
+    await expect(restartLogIndex(501, 500)).rejects.toThrow('has not read block 500');
+    expect(await logsMarker()).toMatchObject({ lastScannedBlock: -1 });
+  });
+
+  it('refuses such a --from on the command line before it indexes anything', async () => {
+    configured.startBlock = 0;
+    await ScanProgress.collection.insertOne({
+      scanType: 'logs',
+      lastScannedBlock: 16,
+      generation: 2,
+    });
+    const node = vi.spyOn(getClient(), 'request');
+
+    await expect(logsMain(['--from', '0x64', '--once'])).rejects.toThrow(
+      '--from needs a block number'
+    );
+    await expect(logsMain(['--once', '--from'])).rejects.toThrow('--from needs a block number');
+    await expect(logsMain(['--from', '18', '--once'])).rejects.toThrow(
+      '--from 18 would skip blocks'
+    );
+
+    expect(await logsMarker()).toMatchObject({ lastScannedBlock: 16, generation: 2 });
+    expect(await Log.countDocuments({})).toBe(0);
+    expect(node).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it('takes the first block of the history from config.json on the command line', async () => {
+    // a history from block 500 on: --from 100 is "from the start", and the marker is not put at 99
+    configured.startBlock = 500;
+    await ScanProgress.collection.insertOne({
+      scanType: 'logs',
+      lastScannedBlock: 16,
+      generation: 2,
+    });
+    const node = vi.spyOn(getClient(), 'request');
+
+    await logsMain(['--from', '100', '--once']);
+
+    // the stored head (29) is below the first block: there is nothing to index yet
+    expect(await logsMarker()).toMatchObject({ lastScannedBlock: -1, generation: 3 });
+    expect(node).not.toHaveBeenCalled();
+  }, 30_000);
 });
 
 describe('logs of an address', () => {

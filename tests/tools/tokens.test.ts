@@ -17,6 +17,7 @@ import {
   Transaction,
 } from '@/models/index';
 import { DEPOSIT_TOPIC, TRANSFER_TOPIC, WITHDRAWAL_TOPIC } from '@/lib/sync/token-transfers';
+import { holdHeight, releaseHold, rewindRangeScans } from '@/lib/sync/range-scan';
 import { replaceBlock } from '@/lib/sync/reorg';
 import { callContract } from '@/lib/web3/provider';
 import { main } from '@/tools/tokens';
@@ -302,9 +303,91 @@ describe('npm run tokens -- --once', () => {
       blockNumber: 6,
     });
     expect(await Contract.collection.findOne({ address: ROUTER })).toBeNull();
+    // up to the confirmed stored head (40 - 2 - 1), like the other jobs that read the stored chain
     expect(await ScanProgress.collection.findOne({ scanType: 'tokens' })).toMatchObject({
-      lastScannedBlock: 40,
+      lastScannedBlock: 37,
     });
+  });
+
+  const creationScan = () => ScanProgress.collection.findOne({ scanType: 'tokens' });
+
+  it('looks at the creations of stored blocks only, and reads on when a missing block is filled in', async () => {
+    // Until 2026-12-13 the scan went up to the stored head across blocks that were not stored,
+    // and wrote its position there: the creations of a block filled in later, below that
+    // position, were never looked at (their tokens were registered only by --rescan).
+    const creation = await Transaction.collection.findOne({ hash: txHash(2) }); // the NFT, block 6
+    await Transaction.collection.deleteOne({ hash: txHash(2) });
+    await Block.collection.deleteOne({ number: 6 });
+
+    await run('--once');
+    expect(await tokenAt(COIN)).not.toBeNull(); // block 5
+    expect(await tokenAt(NFT_BY_URI)).toBeNull(); // block 8: above the block that is not stored
+    expect(await creationScan()).toMatchObject({ lastScannedBlock: 5 });
+
+    // the sync fills the block in
+    await Block.collection.insertOne({
+      number: 6,
+      hash: txHash(900_006),
+      timestamp: GENESIS_TIME + 60,
+    });
+    await Transaction.collection.insertOne(creation!);
+    await run('--once');
+    expect(await tokenAt(NFT)).toMatchObject({ type: 'VRC-721' });
+    expect(await tokenAt(NFT_BY_URI)).toMatchObject({ type: 'VRC-721' });
+    expect(await creationScan()).toMatchObject({ lastScannedBlock: 37 });
+  });
+
+  it('stays below a block that is being replaced', async () => {
+    // replaceBlock() is between its deletes and its block at height 7 (lib/sync/reorg.ts)
+    await holdHeight(7);
+    await run('--once');
+    expect(await tokenAt(NFT)).not.toBeNull(); // block 6
+    expect(await tokenAt(NFT_BY_URI)).toBeNull(); // block 8
+    expect(await creationScan()).toMatchObject({ lastScannedBlock: 6 });
+
+    await releaseHold(7);
+    await run('--once');
+    expect(await tokenAt(NFT_BY_URI)).toMatchObject({ type: 'VRC-721' });
+    expect(await creationScan()).toMatchObject({ lastScannedBlock: 37 });
+  });
+
+  it('looks at a range again when a block of it was replaced while it was read', async () => {
+    // Until 2026-12-13 the position was written without a condition: the creations of a block
+    // that took another one's place behind the scan were never looked at.
+    const LATE = pad('1a7e');
+    for (const [fn, value] of Object.entries({ name: 'Late', symbol: 'LATE', decimals: 18 })) {
+      chain.set(`${LATE}.${fn}`, value);
+    }
+    const calls = vi.mocked(callContract);
+    const answer = calls.getMockImplementation()!;
+    let replaced = false;
+    calls.mockImplementation(async (...args) => {
+      if (!replaced && args[1] === COIN) {
+        // the scan has read the creations of its range and looks at the first of them: block 7
+        // is replaced by one that creates another contract
+        replaced = true;
+        await Transaction.collection.insertOne({
+          hash: txHash(40),
+          from: ALICE,
+          to: null,
+          creates: LATE,
+          blockNumber: 7,
+        });
+        await rewindRangeScans(7);
+      }
+      return answer(...args);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await run('--once');
+    } finally {
+      calls.mockImplementation(answer);
+    }
+    expect(replaced).toBe(true);
+    expect(await tokenAt(LATE)).toMatchObject({ type: 'VRC-20', name: 'Late' });
+    expect(warn.mock.calls.flat().join(' ')).toContain('was replaced meanwhile');
+    expect(await creationScan()).toMatchObject({ lastScannedBlock: 37 });
+    warn.mockRestore();
   });
 
   it('stores the transfers up to the confirmed head, one document per event', async () => {
@@ -614,9 +697,10 @@ describe('npm run tokens -- --once', () => {
     node.away = true;
     await run('--once');
     expect(await Token.collection.countDocuments()).toBe(0);
-    expect(
-      (await ScanProgress.collection.findOne({ scanType: 'tokens' }))?.lastScannedBlock ?? 0
-    ).toBe(0);
+    // no block counts as looked at
+    expect(await ScanProgress.collection.findOne({ scanType: 'tokens' })).toMatchObject({
+      lastScannedBlock: -1,
+    });
     expect(warn.mock.calls.flat().join(' ')).toContain('the node did not answer');
 
     // it is back: the same creations are looked at again, in the same process
@@ -626,7 +710,7 @@ describe('npm run tokens -- --once', () => {
       [COIN, NFT, NFT_BY_URI, SPAM, MADE].sort()
     );
     expect(await ScanProgress.collection.findOne({ scanType: 'tokens' })).toMatchObject({
-      lastScannedBlock: 40,
+      lastScannedBlock: 37,
     });
     warn.mockRestore();
   });
@@ -905,7 +989,8 @@ describe('VRC-721 transfers', () => {
     const replacement = canonicalBlock(20, 'b', txHash(900_019));
     const result = await replaceBlock(new FakeNode([replacement]), 20, replacement);
     expect(result.deletedTokenTransfers).toBe(1);
-    expect((await tokenAt(NFT))?.reorgedTransfers).toBe(1);
+    // marked before the transfers go and once more after (tests/sync/reorg.test.ts has why)
+    expect((await tokenAt(NFT))?.reorgedTransfers).toBe(2);
     logs = [mint];
     await run('--update-single', NFT);
 

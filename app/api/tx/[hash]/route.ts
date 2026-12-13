@@ -32,6 +32,7 @@ import {
 } from '../../../../lib/security';
 import { loadConfig, getRewardSchedule, tokenLogoUrl } from '../../../../lib/config';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
+import { skippedHeights, type SkippedTransaction } from '@/lib/sync/range-scan';
 import { minerRewardWei, transactionFeesWei } from '@/lib/reward-schedule';
 
 // Load configuration
@@ -334,19 +335,32 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 
     // Event logs from the log index (tools/logs.ts), in order. The index runs a few blocks behind
     // the head: until it has reached the transaction's block the logs are not known (null), which
-    // is not the same as none (until 2026-12 this was always an empty list)
+    // is not the same as none (until 2026-12 this was always an empty list). Not known either:
+    // the logs of a transaction the index gave up on (its receipt could not be read), and of one
+    // below the block this explorer's history starts at (config.json `startBlock`), which the
+    // index does not read. Until 2026-12-13 both were answered as a transaction without logs.
     const txHash = String(actualTransaction.hash).toLowerCase();
+    const txHeight = Number(actualTransaction.blockNumber);
     const [logDocs, logScan] = await Promise.all([
       Log.find({ transactionHash: txHash }).sort({ logIndex: 1 }).lean() as Promise<
         Array<Record<string, unknown>>
       >,
-      ScanProgress.findOne({ scanType: 'logs' }).select('lastScannedBlock').lean() as Promise<{
-        lastScannedBlock?: number;
-      } | null>,
+      ScanProgress.findOne({ scanType: 'logs' })
+        .select('lastScannedBlock skipped')
+        .lean() as Promise<{ lastScannedBlock?: number; skipped?: SkippedTransaction[] } | null>,
     ]);
+    const givenUpOn = await skippedHeights(
+      (logScan?.skipped ?? []).filter(
+        (entry) => String(entry.transactionHash).toLowerCase() === txHash
+      ),
+      txHeight,
+      txHeight
+    );
+    const firstIndexedBlock = Math.max(0, Math.floor(Number(loadConfig().startBlock)) || 0);
     const logsIndexed =
-      logDocs.length > 0 ||
-      Number(logScan?.lastScannedBlock ?? -1) >= Number(actualTransaction.blockNumber);
+      givenUpOn.length === 0 &&
+      (logDocs.length > 0 ||
+        (txHeight >= firstIndexedBlock && Number(logScan?.lastScannedBlock ?? -1) >= txHeight));
     const logs = logsIndexed
       ? logDocs.map((doc) => ({
           address: doc.address,

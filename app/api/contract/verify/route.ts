@@ -2,7 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { connectDB } from '@/models/index';
 import { sanitizeAddress, getSecurityHeaders, isValidContentType } from '@/lib/security';
 import { normalizeCompilerVersion } from '@/lib/contract/solc-utils';
-import { verifiedMessage, verifySubmission, type VerificationOutcome } from '@/lib/contract/verify';
+import {
+  standardJsonObject,
+  verifiedMessage,
+  verifySubmission,
+  type VerificationOutcome,
+} from '@/lib/contract/verify';
 import { withRateLimit } from '@/lib/security/rate-limits';
 import { getCompilerConfig } from '@/lib/config';
 import { getCode } from '@/lib/web3/provider';
@@ -31,7 +36,6 @@ export const POST = withRateLimit('verify', async (request: NextRequest) => {
         {
           error: 'Database connection failed',
           details: 'Unable to connect to the database. Please try again later.',
-          message: dbError instanceof Error ? dbError.message : 'Unknown database error',
         },
         { status: 503, headers: getSecurityHeaders() }
       );
@@ -48,6 +52,13 @@ export const POST = withRateLimit('verify', async (request: NextRequest) => {
       );
     }
 
+    const invalidField = invalidVerifyField(body);
+    if (invalidField) {
+      return NextResponse.json(
+        { error: invalidField },
+        { status: 400, headers: getSecurityHeaders() }
+      );
+    }
     const { address, sourceCode, standardJsonInput, compilerVersion, contractName, optimization } =
       body;
 
@@ -109,14 +120,14 @@ export const POST = withRateLimit('verify', async (request: NextRequest) => {
     const submittedSource: string = isStandardJsonInput ? standardJsonInput : sourceCode;
     let input: Record<string, unknown>;
     if (isStandardJsonInput) {
-      try {
-        input = JSON.parse(standardJsonInput);
-      } catch {
+      const parsed = standardJsonObject(standardJsonInput);
+      if (!parsed) {
         return NextResponse.json(
           { error: 'Invalid Standard JSON Input format' },
           { status: 400, headers: getSecurityHeaders() }
         );
       }
+      input = parsed;
     } else {
       // A single file, compiled exactly as submitted. Its source unit is named after the contract
       // (the given name or the last contract in the file), as this page always did.
@@ -132,11 +143,18 @@ export const POST = withRateLimit('verify', async (request: NextRequest) => {
         language: 'Solidity',
         sources: { [unitName]: { content: submittedSource } },
         settings: {
-          optimizer: { enabled: Boolean(optimization), runs: body.optimizationRuns || 200 },
+          optimizer: {
+            enabled:
+              optimization === true ||
+              optimization === 1 ||
+              /^(1|true)$/i.test(String(optimization)),
+            runs: body.optimizationRuns == null ? 200 : Number(body.optimizationRuns),
+          },
           evmVersion: body.evmVersion || getCompilerConfig().defaultEvmVersion || undefined,
-          // Hardhat's defaults
-          metadata: { bytecodeHash: 'ipfs', useLiteralContent: false },
-          viaIR: false,
+          // Nothing else. `viaIR: false` and `metadata: { bytecodeHash: 'ipfs', ... }` used to be
+          // sent too. Where solc knows the two keys these are its defaults (the bundled solc
+          // writes the same code and metadata with and without them); a key a release does not
+          // know helps nothing, and the bundled solc refuses such a key ("Unknown key").
         },
       };
     }
@@ -162,6 +180,51 @@ export const POST = withRateLimit('verify', async (request: NextRequest) => {
     );
   }
 });
+
+const TEXT_FIELDS = [
+  'address',
+  'sourceCode',
+  'standardJsonInput',
+  'compilerVersion',
+  'contractName',
+  'evmVersion',
+] as const;
+
+/** Why the request body cannot be verified as given (a 400), or null when its fields have the right types. */
+function invalidVerifyField(body: unknown): string | null {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return 'The request body must be a JSON object';
+  }
+  const fields = body as Record<string, unknown>;
+  for (const name of TEXT_FIELDS) {
+    if (fields[name] !== undefined && fields[name] !== null && typeof fields[name] !== 'string') {
+      return `${name} must be a string`;
+    }
+  }
+  // solc's names: lower case, two of them with a capital inside (tangerineWhistle, spuriousDragon)
+  if (fields.evmVersion && !/^[a-z][a-zA-Z]{0,31}$/.test(fields.evmVersion as string)) {
+    return 'evmVersion must be an EVM version name such as paris';
+  }
+  // a number or its text; null is "not given". Anything else (true, [200], an object) is not a
+  // count
+  const runsGiven = fields.optimizationRuns;
+  if (runsGiven !== undefined && runsGiven !== null) {
+    const runs =
+      typeof runsGiven === 'number'
+        ? runsGiven
+        : typeof runsGiven === 'string' && /^\s*\d{1,10}\s*$/.test(runsGiven)
+          ? Number(runsGiven)
+          : NaN;
+    if (!Number.isInteger(runs) || runs < 0 || runs > 2 ** 32 - 1) {
+      return 'optimizationRuns must be a whole number from 0 to 4294967295';
+    }
+  }
+  const flag = fields.optimization;
+  if (flag != null && !['boolean', 'number', 'string'].includes(typeof flag)) {
+    return 'optimization must be true or false';
+  }
+  return null;
+}
 
 /** This page's answer for an outcome of the verification flow (lib/contract/verify.ts). */
 function verificationResponse(outcome: VerificationOutcome): NextResponse {

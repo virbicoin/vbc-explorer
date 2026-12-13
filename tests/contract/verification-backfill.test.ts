@@ -28,6 +28,44 @@ describe('parseStandardJsonInput / spdxLicense', () => {
     expect(spdxLicense(jsonSource({}))).toBe('MIT');
     expect(spdxLicense('/* SPDX-License-Identifier: GPL-3.0 */ contract A {}')).toBe('GPL-3.0');
     expect(spdxLicense('contract A {}')).toBeNull();
+    // only the characters of SPDX ids, at most 64 of them
+    expect(spdxLicense('// SPDX-License-Identifier: (MIT OR Apache-2.0)')).toBe('MIT');
+    expect(spdxLicense('/* SPDX-License-Identifier: MIT*/')).toBe('MIT');
+    expect(spdxLicense('// SPDX-License-Identifier: <img/src=x/onerror=alert(1)>')).toBeNull();
+    expect(spdxLicense('// SPDX-License-Identifier: MIT<b>')).toBe('MIT');
+    expect(spdxLicense(`// SPDX-License-Identifier: ${'A'.repeat(65)}`)).toBeNull();
+  });
+
+  it('reads the identifier from the line of the tag only', () => {
+    expect(spdxLicense('// SPDX-License-Identifier:MIT')).toBe('MIT');
+    expect(spdxLicense('// SPDX-License-Identifier:\tUNLICENSED')).toBe('UNLICENSED');
+    expect(spdxLicense('// SPDX-License-Identifier: ((MIT))')).toBe('MIT');
+    expect(spdxLicense('// SPDX-License-Identifier: ( ( GPL-3.0-or-later ) )')).toBe(
+      'GPL-3.0-or-later'
+    );
+    expect(spdxLicense('// spdx-license-identifier: bsd-3-clause')).toBe('bsd-3-clause');
+    // what follows on the next line is not the tag's
+    expect(spdxLicense('// SPDX-License-Identifier:\n// MIT')).toBeNull();
+    expect(spdxLicense('// SPDX-License-Identifier: (\nMIT)')).toBeNull();
+    expect(spdxLicense('// SPDX-License-Identifier:\r\nMIT')).toBeNull();
+    // and an empty tag does not hide a complete one further down
+    expect(spdxLicense('// SPDX-License-Identifier:\n// SPDX-License-Identifier: MIT')).toBe('MIT');
+  });
+
+  it('reads the largest source in time that grows with its length', () => {
+    // The pattern runs in the web process, on sources anyone may submit (500 KB at most) and on
+    // every read of a contract without a stored license. Two neighbouring runs of whitespace in
+    // it split the blanks below in every possible place: about two minutes for the first text.
+    const size = 500 * 1024;
+    const started = performance.now();
+    expect(spdxLicense(`// SPDX-License-Identifier:${' '.repeat(size)}\n`)).toBeNull();
+    expect(spdxLicense(`// SPDX-License-Identifier:${'\t '.repeat(size / 2)}MIT`)).toBe('MIT');
+    expect(spdxLicense(`// SPDX-License-Identifier:${'( '.repeat(size / 2)}\n`)).toBeNull();
+    expect(spdxLicense(`SPDX-License-Identifier:${'\n'.repeat(2_000)}`.repeat(250))).toBeNull();
+    expect(
+      spdxLicense(jsonSource({}, `// SPDX-License-Identifier:${' '.repeat(size)}\ncontract A {}`))
+    ).toBeNull();
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it('prefers the file that defines the verified contract over its dependencies', () => {

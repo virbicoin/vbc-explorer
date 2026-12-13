@@ -23,6 +23,7 @@ export const POST = withRateLimit(
       await connectDB();
 
       const body = await readVerificationBody(request);
+      if (!body) return v2Reply({ message: 'Invalid request body' }, 400);
       if (!body.source_code) return v2Reply({ message: 'Source code is required' }, 400);
       const evmVersion =
         body.evm_version && body.evm_version !== 'default'

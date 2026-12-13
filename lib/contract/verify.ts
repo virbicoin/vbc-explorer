@@ -18,6 +18,48 @@ const OUTPUT_SELECTION = {
   '*': { '*': ['abi', 'evm.bytecode', 'evm.deployedBytecode', 'evm.methodIdentifiers'] },
 };
 
+/**
+ * The submitted `settings` that decide the code solc writes and its metadata; the others are left
+ * out. The model checker only analyses (its settings are not in the metadata and the code is the
+ * same without them), and it can keep solc busy for long and take gigabytes of memory.
+ */
+const CODE_SETTINGS = [
+  'remappings',
+  'optimizer',
+  'evmVersion',
+  'eofVersion',
+  'viaIR',
+  'debug',
+  'metadata',
+  'libraries',
+] as const;
+
+/**
+ * A submitted standard JSON input as an object; null when the text is not JSON or not a JSON
+ * object (`null`, a number, a string and an array are JSON too, and have no settings to read).
+ */
+export function standardJsonObject(text: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The code-deciding part of submitted settings, with this flow's output selection. */
+export function compileSettings(submitted: unknown): Record<string, unknown> {
+  const given =
+    submitted && typeof submitted === 'object' ? (submitted as Record<string, unknown>) : {};
+  const settings: Record<string, unknown> = {};
+  for (const key of CODE_SETTINGS) {
+    if (given[key] !== undefined) settings[key] = given[key];
+  }
+  return { ...settings, outputSelection: OUTPUT_SELECTION };
+}
+
 export interface Submission {
   /** Contract address. */
   address: string;
@@ -174,13 +216,7 @@ export async function verifySubmission(
   }
   if (!onchain || onchain === '0x' || onchain === '0x0') return { status: 'no-code' };
 
-  const input = {
-    ...submission.input,
-    settings: {
-      ...((submission.input.settings as Record<string, unknown> | undefined) ?? {}),
-      outputSelection: OUTPUT_SELECTION,
-    },
-  };
+  const input = { ...submission.input, settings: compileSettings(submission.input.settings) };
   let output: SolcOutput;
   let longVersion: string;
   try {
@@ -234,10 +270,27 @@ export async function verifySubmission(
       verified: true,
       verifiedAt: new Date(),
     };
-    await Contract.findOneAndUpdate({ address }, record, {
-      upsert: true,
-      returnDocument: 'after',
-    });
+    // only an unverified record is written: a verification that finished meanwhile stays
+    const save = () =>
+      Contract.findOneAndUpdate({ address, verified: { $ne: true } }, record, {
+        upsert: true,
+        returnDocument: 'after',
+      });
+    try {
+      await save();
+    } catch (error) {
+      if ((error as { code?: number }).code !== 11000) throw error;
+      // The upsert found no unverified record and its insert met one with this address (unique).
+      // That record is either the verified one, or the unverified one the sync stored for the
+      // contract in between (the server does not retry this upsert itself): the second try
+      // updates the unverified record, and meets the unique index again only for a verified one.
+      try {
+        await save();
+      } catch (again) {
+        if ((again as { code?: number }).code === 11000) return { status: 'already-verified' };
+        throw again;
+      }
+    }
     return { status: 'verified', match, record };
   }
   return { status: 'mismatch', compilerVersion: longVersion, settings };

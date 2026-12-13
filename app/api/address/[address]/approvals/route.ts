@@ -5,13 +5,7 @@ import { callContract, getClient } from '@/lib/web3/provider';
 import { loadConfig } from '../../../../../lib/config';
 import { buildAddressTags, type AddressTagSources } from '../../../../../lib/address-tags';
 import { apiCache } from '../../../../../lib/cache';
-import {
-  isValidAddress,
-  sanitizeAddress,
-  checkRateLimit,
-  getClientIp,
-  getSecurityHeaders,
-} from '../../../../../lib/security';
+import { isValidAddress, sanitizeAddress, getSecurityHeaders } from '../../../../../lib/security';
 import { logger } from '../../../../../lib/logger';
 import { enforceRateLimit } from '@/lib/security/rate-limits';
 
@@ -172,8 +166,9 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ address: string }> }
 ) {
-  // Each scan walks the full log index - keep the limit strict
-  const limited = enforceRateLimit(request, 'api');
+  // Each scan that is not cached (and every refresh=1) has the node search the Approval events
+  // of all blocks: the strict bucket, not the 100 a minute of the general one it was moved to
+  const limited = enforceRateLimit(request, 'scan');
   if (limited) return limited;
 
   const { address } = await params;

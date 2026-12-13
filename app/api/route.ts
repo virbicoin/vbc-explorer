@@ -108,9 +108,15 @@ function blockBound(p: Params, name: string): number | undefined {
 
 /**
  * Paging (`page`, `offset`), order (`sort`) and block range (`startblock`, `endblock`) of the list
- * actions, with Etherscan's limits; `maxRows` caps actions whose rows are large.
+ * actions, with Etherscan's limits; `maxRows` caps actions whose rows are large, and a page of
+ * more than `bulkRows` rows also counts in the `bulk` bucket.
  */
-function listOptions(request: NextRequest, p: Params, maxRows = MAX_ROWS): ListOptions {
+function listOptions(
+  request: NextRequest,
+  p: Params,
+  maxRows = MAX_ROWS,
+  bulkRows = BULK_ROWS
+): ListOptions {
   const pagination = validatePagination(p.optional('page'), p.optional('offset'), maxRows, {
     defaultLimit: maxRows,
   });
@@ -119,7 +125,7 @@ function listOptions(request: NextRequest, p: Params, maxRows = MAX_ROWS): ListO
   }
   const startblock = blockBound(p, 'startblock');
   const endblock = blockBound(p, 'endblock');
-  if (pagination.limit > BULK_ROWS) {
+  if (pagination.limit > bulkRows) {
     const limited = enforceRateLimit(request, 'bulk', { format: 'etherscan' });
     if (limited) throw new RespondWith(limited);
   }
@@ -255,7 +261,10 @@ const ACTIONS: Record<string, Record<string, Action>> = {
     getsourcecode: (p) => getSourceCode(p.address()),
     getcontractcreation: (p) => getContractCreation(p.addresses('contractaddresses', 5).join(',')),
     listcontracts: (p, request) => {
-      const { page, offset } = listOptions(request, p, 1000);
+      // A row of a verified contract carries its whole source and ABI: 1000 rows at most, and
+      // more than 100 count as bulk. With the threshold of the other lists (more than 1000 rows)
+      // this list never counted as bulk at all.
+      const { page, offset } = listOptions(request, p, 1000, 100);
       return listContracts(p.optional('filter')?.toLowerCase(), page, offset);
     },
     checkverifystatus: (p) => checkVerifyStatus(p.required('guid')),
@@ -345,7 +354,7 @@ export async function GET(request: NextRequest) {
   if (otherChain) return otherChain;
 
   if (apiModule === 'proxy') {
-    const build = PROXY_ACTIONS[action];
+    const build = own(PROXY_ACTIONS, action);
     if (!build) return errorResponse('Unknown action');
     try {
       return await forwardRpc(build(p));
@@ -354,15 +363,23 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const actions = ACTIONS[apiModule];
+  const actions = own(ACTIONS, apiModule);
   if (!actions) return errorResponse('Unknown module');
-  const handler = actions[action];
+  const handler = own(actions, action);
   if (!handler) return errorResponse('Unknown action');
   try {
     return await handler(p, request);
   } catch (error) {
     return refusal(error, false);
   }
+}
+
+/**
+ * An entry of an action table by the name a request gives, or undefined. Only the table's own
+ * entries: a plain object also answers `constructor`, `toString` and the like.
+ */
+function own<T>(table: Record<string, T>, name: string): T | undefined {
+  return Object.hasOwn(table, name) ? table[name] : undefined;
 }
 
 /**
@@ -378,21 +395,33 @@ function refuseOtherChain(chainid: string | null | undefined) {
   );
 }
 
-/** Form or JSON body; null when it is neither. */
+/**
+ * The fields of a form or of a JSON object, as text; null when the body is neither. A JSON value
+ * that is not text is given as its JSON (a number or a flag as clients post them, a standard
+ * JSON input sent as an object instead of its text): the actions read text, and a JSON body was
+ * handed to them as it came, objects, arrays and all.
+ */
 async function readBody(request: NextRequest): Promise<Record<string, string> | null> {
   const contentType = request.headers.get('content-type') || '';
-  if (
-    contentType.includes('application/x-www-form-urlencoded') ||
-    contentType.includes('multipart/form-data')
-  ) {
-    const params: Record<string, string> = {};
-    (await request.formData()).forEach((value, key) => {
-      params[key] = value.toString();
-    });
-    return params;
-  }
+  const params: Record<string, string> = {};
   try {
-    return (await request.json()) as Record<string, string>;
+    if (
+      contentType.includes('application/x-www-form-urlencoded') ||
+      contentType.includes('multipart/form-data')
+    ) {
+      (await request.formData()).forEach((value, key) => {
+        // an uploaded file is not a field of this API
+        if (typeof value === 'string') params[key] = value;
+      });
+      return params;
+    }
+    const body: unknown = await request.json();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+    for (const [key, value] of Object.entries(body)) {
+      if (value === null || value === undefined) continue;
+      params[key] = typeof value === 'string' ? value : JSON.stringify(value);
+    }
+    return params;
   } catch {
     return null;
   }
@@ -414,9 +443,9 @@ export const POST = withRateLimit(
 
       const otherChain = refuseOtherChain(query.get('chainid') || params.chainid);
       if (otherChain) return otherChain;
-      const actions = POST_ACTIONS[apiModule];
+      const actions = own(POST_ACTIONS, apiModule);
       if (!actions) return errorResponse('Unknown module');
-      const handler = actions[action];
+      const handler = own(actions, action);
       if (!handler) return errorResponse('Unknown action');
       return await handler(params);
     } catch (error) {

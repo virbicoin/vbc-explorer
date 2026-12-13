@@ -9,13 +9,8 @@ import {
   formatCsvDateTime,
   computeTxFee,
 } from '../../../../../lib/utils/csv';
-import {
-  isValidAddress,
-  sanitizeAddress,
-  checkRateLimit,
-  getClientIp,
-  getSecurityHeaders,
-} from '../../../../../lib/security';
+import { isValidAddress, sanitizeAddress, getSecurityHeaders } from '../../../../../lib/security';
+import { enforceRateLimit } from '../../../../../lib/security/rate-limits';
 import { logger } from '../../../../../lib/logger';
 
 // Etherscan/BscScan-compatible CSV export of an address's transaction
@@ -74,15 +69,10 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ address: string }> }
 ) {
-  const clientIp = getClientIp(request);
-  // Exports scan up to MAX_ROWS documents - keep the limit strict
-  const rateLimit = checkRateLimit(`export:${clientIp}`, 60, 10);
-  if (!rateLimit.allowed) {
-    return NextResponse.json(
-      { error: 'Rate limit exceeded', retryAfter: rateLimit.resetIn },
-      { status: 429, headers: getSecurityHeaders() }
-    );
-  }
+  // An export reads up to MAX_ROWS documents: the strict bucket (10 a minute). The limit here
+  // used to be checkRateLimit(key, 60, 10), which allowed 60 at once and 600 a minute.
+  const limited = enforceRateLimit(request, 'scan');
+  if (limited) return limited;
 
   const { address } = await params;
   if (!isValidAddress(address)) {

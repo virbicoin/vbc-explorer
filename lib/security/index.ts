@@ -42,7 +42,6 @@ export {
   effectiveLimit,
   enforceRateLimit,
   withRateLimit,
-  runExclusive,
   getDeniedInCurrentWindow,
   resetRateLimitTracking,
   type RateLimitBucket,

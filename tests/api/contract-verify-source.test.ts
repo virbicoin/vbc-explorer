@@ -14,9 +14,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import mongoose from 'mongoose';
 import { NextRequest } from 'next/server';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { Contract } from '@/models/index';
+import { Contract, VerificationJob } from '@/models/index';
 import { compileStandardJson, type CompileOptions } from '@/lib/contract/compile-worker';
-import { requestedLicense } from '@/lib/contract/verify';
+import { compileSettings, requestedLicense, verifySubmission } from '@/lib/contract/verify';
 import { POST as flattenedPost } from '@/app/api/v2/smart-contracts/[address]/verification/via/flattened-code/route';
 import { POST as standardInputPost } from '@/app/api/v2/smart-contracts/[address]/verification/via/standard-input/route';
 
@@ -27,13 +27,19 @@ const bundled: CompileOptions['resolveCompiler'] = async () => ({
   version: 'bundled',
 });
 
+/** What the verification flow asked the compiler for, in order. */
+const compileRequests: Array<{ version: string; input: { settings?: Record<string, unknown> } }> =
+  [];
+
 // Whatever version the request names, compile with the bundled solc
 vi.mock('@/lib/contract/compile-worker', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/contract/compile-worker')>();
   return {
     ...actual,
-    compileStandardJson: (request: Parameters<typeof actual.compileStandardJson>[0]) =>
-      actual.compileStandardJson(request, { resolveCompiler: bundled }),
+    compileStandardJson: (request: Parameters<typeof actual.compileStandardJson>[0]) => {
+      compileRequests.push(request as (typeof compileRequests)[number]);
+      return actual.compileStandardJson(request, { resolveCompiler: bundled });
+    },
   };
 });
 
@@ -60,7 +66,10 @@ contract Unused {
 }
 `;
 
-// The input the route builds for a single file (source key = contract name)
+// The input the route built for a single file until 2026-12-13 (source key = contract name), with
+// solc's defaults for `metadata` and `viaIR` spelled out. The route leaves the two out now; the
+// deployed code below is compiled with them, so the full match of the first test also says that
+// the code and the metadata are the same either way.
 const routeInput = {
   language: 'Solidity',
   sources: { Greeter: { content: SOURCE } },
@@ -144,6 +153,85 @@ describe('POST /api/contract/verify (single file)', () => {
     } | null;
     expect(stored?.contractName).toBe('Greeter');
     expect(stored?.sourceCode).toBe(SOURCE);
+    // only what the form asks for: no key that says solc's default, which an older release
+    // may not know
+    expect(Object.keys(compileRequests.at(-1)?.input.settings ?? {}).sort()).toEqual([
+      'evmVersion',
+      'optimizer',
+      'outputSelection',
+    ]);
+  }, 120_000);
+
+  it('answers fields of the wrong type with a 400, before compiling', async () => {
+    const send = (body: unknown) =>
+      POST(
+        new NextRequest('https://explorer.example/api/contract/verify', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-client-ip': nextIp() },
+          body: JSON.stringify(body),
+        }),
+        undefined as never
+      );
+    const base = { address: addressFor('a08'), sourceCode: SOURCE, compilerVersion: '0.8.30' };
+    const cases: Array<[unknown, RegExp]> = [
+      [[base], /JSON object/],
+      [{ ...base, sourceCode: { content: SOURCE } }, /sourceCode must be a string/],
+      [{ ...base, compilerVersion: 830 }, /compilerVersion must be a string/],
+      [{ ...base, evmVersion: '<paris>' }, /evmVersion/],
+      [{ ...base, optimizationRuns: -1 }, /optimizationRuns/],
+      [{ ...base, optimizationRuns: 'lots' }, /optimizationRuns/],
+      [{ ...base, optimizationRuns: 1.5 }, /optimizationRuns/],
+      // not counts either, whatever Number() would make of them
+      [{ ...base, optimizationRuns: true }, /optimizationRuns/],
+      [{ ...base, optimizationRuns: [200] }, /optimizationRuns/],
+      [{ ...base, optimizationRuns: { toString: null } }, /optimizationRuns/],
+      [{ ...base, optimization: { enabled: true } }, /optimization must be true or false/],
+      [{ ...base, evmVersion: 'Paris' }, /evmVersion/],
+      [{ ...base, evmVersion: 'paris-2' }, /evmVersion/],
+    ];
+    const compiledBefore = compileRequests.length;
+    for (const [body, message] of cases) {
+      const response = await send(body);
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toMatch(message);
+    }
+    // JSON, but no standard JSON input (these used to go on into the verification flow as they
+    // were), and text that is not JSON at all
+    for (const standardJsonInput of ['null', '[]', '7', '"text"', '{ "language": ']) {
+      const response = await send({ ...base, sourceCode: undefined, standardJsonInput });
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toBe('Invalid Standard JSON Input format');
+    }
+    expect(compileRequests).toHaveLength(compiledBefore);
+    expect(await Contract.collection.findOne({ address: base.address })).toBeNull();
+  });
+
+  it("takes solc's EVM names with a capital inside, and a null run count as not given", async () => {
+    const response = await POST(
+      new NextRequest('https://explorer.example/api/contract/verify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-client-ip': nextIp() },
+        body: JSON.stringify({
+          address: addressFor('a0b'),
+          sourceCode: SOURCE,
+          compilerVersion: '0.8.30',
+          contractName: 'Greeter',
+          optimization: 'true',
+          optimizationRuns: null,
+          evmVersion: 'spuriousDragon',
+        }),
+      }),
+      undefined as never
+    );
+    // compiled as asked: other code than the deployed one, which is all this test needs to see
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body).toMatchObject({ verified: false });
+    expect(body.details.note).toContain('(EVM: spuriousDragon, optimizer: enabled, 200 runs)');
+    expect(compileRequests.at(-1)?.input.settings).toMatchObject({
+      evmVersion: 'spuriousDragon',
+      optimizer: { enabled: true, runs: 200 },
+    });
   }, 120_000);
 });
 
@@ -277,6 +365,201 @@ describe('the shared verification flow (lib/contract/verify.ts)', () => {
     });
     expect(await Contract.collection.findOne({ address })).toBeNull();
   }, 120_000);
+
+  it('stores only one of two verifications of an address that run at the same time', async () => {
+    // the unique address index that ensureIndexes() creates in production
+    await Contract.collection.createIndex({ address: 1 }, { unique: true });
+    const address = addressFor('a07');
+    const submission = (note: string) => ({
+      address,
+      compilerVersion: '0.8.30',
+      input: routeInput,
+      contractName: 'Greeter',
+      source: `${SOURCE}// ${note}\n`,
+    });
+    const chain = { getCode: async () => onchainCode };
+    // both pass the "already verified?" check before either has compiled
+    const outcomes = await Promise.all([
+      verifySubmission(submission('first'), chain),
+      verifySubmission(submission('second'), chain),
+    ]);
+    expect(outcomes.map((outcome) => outcome.status).sort()).toEqual([
+      'already-verified',
+      'verified',
+    ]);
+    const winner = outcomes[0].status === 'verified' ? 'first' : 'second';
+    const stored = await Contract.collection.find({ address }).toArray();
+    expect(stored).toHaveLength(1);
+    expect(stored[0].sourceCode).toBe(submission(winner).source);
+  }, 120_000);
+
+  it('saves on the second try when a record of the address appeared under the first', async () => {
+    const chain = { getCode: async () => onchainCode };
+    const submission = (address: string) => ({
+      address,
+      compilerVersion: '0.8.30',
+      input: routeInput,
+      contractName: 'Greeter',
+      source: SOURCE,
+    });
+    const duplicate = () =>
+      Object.assign(new Error('E11000 duplicate key error collection: Contract'), { code: 11000 });
+
+    // The sync stores the (unverified) contract between the lookup of the upsert and its insert:
+    // the insert meets the unique address once. That is not "already verified": the record it
+    // met is not verified, and the second try updates it.
+    const once = addressFor('a09');
+    let save = vi.spyOn(Contract, 'findOneAndUpdate').mockRejectedValueOnce(duplicate());
+    try {
+      expect((await verifySubmission(submission(once), chain)).status).toBe('verified');
+      expect(save).toHaveBeenCalledTimes(2);
+    } finally {
+      save.mockRestore();
+    }
+    expect(await Contract.collection.findOne({ address: once })).toMatchObject({
+      verified: true,
+      sourceCode: SOURCE,
+    });
+
+    // met again on the second try, the record in the way is a verified one
+    const twice = addressFor('a0a');
+    save = vi
+      .spyOn(Contract, 'findOneAndUpdate')
+      .mockRejectedValueOnce(duplicate())
+      .mockRejectedValueOnce(duplicate());
+    try {
+      expect((await verifySubmission(submission(twice), chain)).status).toBe('already-verified');
+      expect(save).toHaveBeenCalledTimes(2);
+    } finally {
+      save.mockRestore();
+    }
+    expect(await Contract.collection.findOne({ address: twice })).toBeNull();
+
+    // any other failure of the save is not "already verified"
+    save = vi.spyOn(Contract, 'findOneAndUpdate').mockRejectedValueOnce(new Error('write failed'));
+    try {
+      await expect(verifySubmission(submission(addressFor('a0d')), chain)).rejects.toThrow(
+        'write failed'
+      );
+    } finally {
+      save.mockRestore();
+    }
+  }, 120_000);
+
+  it('answers a body the v2 routes cannot read with a 400, not as a server error', async () => {
+    const address = addressFor('a0c');
+    const context = { params: Promise.resolve({ address }) };
+    const send = (via: 'flattened-code' | 'standard-input', body: string) =>
+      (via === 'flattened-code' ? flattenedPost : standardInputPost)(
+        new NextRequest(v2Url(address, via), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-client-ip': nextIp() },
+          body,
+        }),
+        context
+      );
+    for (const via of ['flattened-code', 'standard-input'] as const) {
+      for (const body of ['[1, 2]', 'null', '"text"', '{ "compiler_version": ']) {
+        const response = await send(via, body);
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ message: 'Invalid request body' });
+      }
+    }
+    // a standard input that is JSON but no input object
+    for (const standard_input of ['null', '[]', '7', '{"language":"Solidity"}']) {
+      const response = await send(
+        'standard-input',
+        JSON.stringify({ standard_input, contract_name: 'Greeter:Greeter' })
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ message: 'Invalid Standard JSON Input format' });
+    }
+    expect(await Contract.collection.findOne({ address })).toBeNull();
+  });
+
+  it('compiles a single file sent in the Etherscan format with the same few settings', async () => {
+    const { POST: apiPost } = await import('@/app/api/route');
+    const address = addressFor('a0d');
+    const fields = {
+      module: 'contract',
+      action: 'verifysourcecode',
+      contractaddress: address,
+      sourceCode: SOURCE,
+      codeformat: 'solidity-single-file',
+      contractname: 'Greeter',
+      compilerversion: 'v0.8.30+commit.73712a01',
+      optimizationUsed: '0',
+      runs: '200',
+      evmversion: 'paris',
+    };
+    const response = await apiPost(
+      new NextRequest('https://explorer.example/api', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          'x-client-ip': nextIp(),
+        },
+        body: new URLSearchParams(fields).toString(),
+      }),
+      undefined
+    );
+    const submitted = (await response.json()) as { status: string; result: string };
+    expect(submitted.status).toBe('1');
+
+    const job = await vi.waitFor(
+      async () => {
+        const stored = await VerificationJob.findOne({ guid: submitted.result }).lean();
+        expect(stored?.status).not.toBe('pending');
+        return stored;
+      },
+      { timeout: 100_000, interval: 100 }
+    );
+    // The deployed code was compiled with `viaIR: false` and the `metadata` defaults spelled
+    // out, as this path did until 2026-12-13; without the two keys the code is the same. (The
+    // source is named Greeter.sol here and Greeter there, so the metadata hash differs.)
+    expect(job).toMatchObject({ status: 'pass', message: expect.stringMatching(/verified/i) });
+    const request = compileRequests.at(-1);
+    expect(Object.keys(request?.input.settings ?? {}).sort()).toEqual([
+      'evmVersion',
+      'optimizer',
+      'outputSelection',
+    ]);
+    expect(request?.input.settings).toMatchObject({
+      evmVersion: 'paris',
+      optimizer: { enabled: false, runs: 200 },
+    });
+    expect((await Contract.collection.findOne({ address }))?.sourceCode).toBe(SOURCE);
+  }, 120_000);
+
+  it('compiles with the settings that decide the code, not the model checker', () => {
+    const settings = compileSettings({
+      optimizer: { enabled: true, runs: 1 },
+      evmVersion: 'constantinople',
+      viaIR: true,
+      debug: { revertStrings: 'strip' },
+      metadata: { bytecodeHash: 'none' },
+      libraries: { 'A.sol': { L: `0x${'1'.repeat(40)}` } },
+      remappings: ['a/=b/'],
+      modelChecker: { engine: 'all', timeout: 1_000_000 },
+      stopAfter: 'parsing',
+      outputSelection: { '*': { '*': ['*'] } },
+      somethingElse: 1,
+    });
+    expect(Object.keys(settings).sort()).toEqual([
+      'debug',
+      'evmVersion',
+      'libraries',
+      'metadata',
+      'optimizer',
+      'outputSelection',
+      'remappings',
+      'viaIR',
+    ]);
+    expect(settings.outputSelection).toEqual({
+      '*': { '*': ['abi', 'evm.bytecode', 'evm.deployedBytecode', 'evm.methodIdentifiers'] },
+    });
+    expect(compileSettings(undefined)).toEqual({ outputSelection: settings.outputSelection });
+  });
 
   it('reads the license as an SPDX id, an Etherscan number or a Blockscout name', () => {
     expect(requestedLicense('3')).toBe('MIT');

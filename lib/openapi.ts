@@ -203,12 +203,19 @@ const ETHERSCAN_PARAMETERS = {
   page: { description: 'Page number, from 1', schema: { type: 'integer', minimum: 1 } },
   offset: {
     description:
-      'Rows per page: at most 10000 (the default), getLogs and listcontracts at most 1000. Pages of more than 1000 rows also count against a stricter rate limit.',
+      'Rows per page: at most 10000 (the default), getLogs and listcontracts at most 1000. Pages of more than 1000 rows (listcontracts: more than 100) also count against a stricter rate limit.',
     schema: { type: 'integer', minimum: 1, maximum: 10000 },
   },
   sort: { description: 'Order of the list', schema: { type: 'string', enum: ['asc', 'desc'] } },
-  fromBlock: { description: 'First block of the search (number or latest)', schema: STRING },
-  toBlock: { description: 'Last block of the search (number or latest)', schema: STRING },
+  fromBlock: {
+    description:
+      'First block of the search: a number, `earliest` (the default: the first block this explorer indexes) or `latest`',
+    schema: STRING,
+  },
+  toBlock: {
+    description: 'Last block of the search: a number, `earliest` or `latest` (the default)',
+    schema: STRING,
+  },
   topic0: { description: 'Topic 0 of the log', schema: HASH },
   topic1: { description: 'Topic 1 of the log', schema: HASH },
   topic2: { description: 'Topic 2 of the log', schema: HASH },
@@ -1652,7 +1659,8 @@ function endpoints(chain: ChainFacts): Endpoint[] {
       TAG.utilities,
       'Node reads for the pages: a transaction, an address, or a block',
       {
-        description: 'What the node does not know is answered with 200 and `error: true`.',
+        description:
+          'A malformed request is a 400 with `error: true` and a `message`. What the node does not know is answered with 200 and `error: true`. Amounts of the coin (`value`, `balance`, `gasPriceEther`, `txFee`) are in whole coins, `gasPriceGwei` in gwei; other quantities are decimal strings. A figure the stored transaction does not hold as a number is null, and so are the `confirmations` of a transaction while the node does not give its head.',
         body: {
           required: true,
           content: {
@@ -1666,7 +1674,7 @@ function endpoints(chain: ChainFacts): Endpoint[] {
                       addr: ADDRESS,
                       options: arrayOf({ type: 'string', enum: ['balance', 'count', 'bytecode'] }),
                     },
-                    required: ['addr'],
+                    required: ['addr', 'options'],
                   },
                   {
                     type: 'object',
@@ -1679,7 +1687,6 @@ function endpoints(chain: ChainFacts): Endpoint[] {
           },
         },
         ok: object('What the node answered'),
-        noBadRequest: true,
       }
     ),
 

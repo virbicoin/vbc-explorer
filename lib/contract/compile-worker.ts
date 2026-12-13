@@ -17,6 +17,7 @@ import { Worker } from 'node:worker_threads';
 import { getCompilerConfig } from '../config';
 import { logger } from '../logger';
 import {
+  CompilerDownloadBusyError,
   CompilerDownloadError,
   CompilerIntegrityError,
   CompilerVersionError,
@@ -339,6 +340,14 @@ export function describeCompileError(error: unknown): CompileErrorDescription {
   }
   if (error instanceof CompileOutputTooLargeError) {
     return { status: 422, code: 'COMPILE_OUTPUT_TOO_LARGE', message: error.message };
+  }
+  if (error instanceof CompilerDownloadBusyError) {
+    return {
+      status: 503,
+      code: 'COMPILER_BUSY',
+      message: 'Other compiler versions are being downloaded; retry in a minute',
+      retryAfter: error.retryAfterSeconds,
+    };
   }
   if (error instanceof CompilerVersionError) {
     return { status: 400, code: 'UNSUPPORTED_COMPILER_VERSION', message: error.message };

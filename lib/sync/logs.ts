@@ -115,7 +115,13 @@ export async function indexLogs(
   let failure: SkippedTransaction | null = null;
   const fail = (row: StoredTransaction, reason: string) => {
     if (!failure || row.blockNumber < failure.blockNumber) {
-      failure = { blockNumber: row.blockNumber, transactionHash: row.hash, reason };
+      failure = {
+        blockNumber: row.blockNumber,
+        transactionHash: row.hash,
+        // the block it failed in: given up on there, it is tried again in any other block
+        ...(row.blockHash ? { blockHash: row.blockHash.toLowerCase() } : {}),
+        reason,
+      };
     }
   };
 

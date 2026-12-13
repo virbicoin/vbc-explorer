@@ -1,22 +1,38 @@
 /**
- * Progress markers of the indexers that rewrite whole block ranges
- * (scan_progress 'internal-transactions', 'erc1155' and 'logs'), and the
- * stored transactions of a range that they read.
+ * Progress markers of the jobs that go over the stored chain range by range
+ * (scan_progress 'internal-transactions', 'erc1155', 'logs' and 'tokens'), and
+ * the stored transactions of a range that they read.
  *
- * An indexer reads its marker, announces the range it works on (`inFlightTo`),
- * rewrites the range and then moves the marker on, all conditional on the
- * marker's `generation`. replaceBlock() (lib/sync/reorg.ts) bumps the
- * generation and rewinds the marker below the height it rewrote whenever that
- * height is at or below the marker or the announced range, so a range that was
- * read before a reorganisation is never recorded as done: the indexer reads the
- * marker again and goes over the heights once more. Blocks above the announced
- * range (the live head) leave the marker alone.
+ * A job reads its marker, announces the range it works on (`inFlightTo`), goes
+ * over the range and then moves the marker on, all conditional on the marker's
+ * `generation`. replaceBlock() (lib/sync/reorg.ts) bumps the generation and
+ * rewinds the marker below the height it rewrites whenever that height is at
+ * or below the marker or the announced range, so a range that was read before
+ * a reorganisation is never recorded as done: the job reads the marker again
+ * and goes over the heights once more. Blocks above the announced range (the
+ * live head) leave the marker alone.
+ *
+ * While replaceBlock() rewrites a height it also holds it (scan_progress
+ * 'replacing'): no range that contains a held height is handed out or claimed.
+ * The rewinds alone left a gap: between the delete of an orphan's transactions
+ * and the write of the canonical ones a job could read the height as empty and
+ * record it as done, and when the rewrite stopped there (a failed write, the
+ * process dying) nothing rewound the marker again. A hold stays until the
+ * process that placed it gets to the end of a rewrite of the height; the
+ * listener finishes what nobody came back to (finishReplacements(),
+ * lib/sync/reorg.ts).
+ *
+ * A reader that answers from an index by its marker (Etherscan `getLogs`) reads
+ * `lastScannedBlock` and `generation` before its query and again after it: a
+ * generation that changed says that rows it counted on may have been deleted
+ * meanwhile. That is why replaceBlock() rewinds before it deletes.
  */
 
+import { randomBytes } from 'node:crypto';
 import { Block, ScanProgress, Transaction } from '../../models/index';
 import { logger } from '../logger';
 
-export const RANGE_SCAN_TYPES = ['internal-transactions', 'erc1155', 'logs'] as const;
+export const RANGE_SCAN_TYPES = ['internal-transactions', 'erc1155', 'logs', 'tokens'] as const;
 export type RangeScanType = (typeof RANGE_SCAN_TYPES)[number];
 
 export interface RangeScanState {
@@ -28,6 +44,8 @@ export interface RangeScanState {
 export interface SkippedTransaction {
   blockNumber: number;
   transactionHash: string;
+  /** The block the transaction was in when it was given up on (loadSkipped()). */
+  blockHash?: string;
   reason: string;
 }
 
@@ -38,6 +56,100 @@ interface MarkerDoc {
 }
 
 const markers = () => ScanProgress.collection;
+
+// ---------------------------------------------------------------------------
+// Heights being rewritten
+
+/** scan_progress document with the heights replaceBlock() is rewriting (`pending`). */
+const REPLACING = 'replacing';
+
+/**
+ * This process, in the holds it places. The listener and `repair-chain -- --fix` are two
+ * processes that can rewrite the same height: neither may take the other's hold away while the
+ * other is between its deletes and its block.
+ */
+const WRITER = `${process.pid}-${randomBytes(6).toString('hex')}`;
+
+interface Hold {
+  height: number;
+  at: Date;
+  owner?: string;
+}
+
+/** The holds of the document without this process's hold on `height`. */
+const withoutMine = (height: number) => ({
+  $filter: {
+    input: { $ifNull: ['$pending', []] },
+    cond: {
+      $not: [{ $and: [{ $eq: ['$$this.height', height] }, { $eq: ['$$this.owner', WRITER] }] }],
+    },
+  },
+});
+
+/**
+ * Say that `height` is being rewritten. Until releaseHold() no range that contains the height is
+ * handed out (nextStoredRange()) or claimed (claimRange()). One hold a height and process: an
+ * attempt that failed left its hold, and the next attempt renews it.
+ */
+export async function holdHeight(height: number): Promise<void> {
+  const at = new Date();
+  await markers().updateOne(
+    { scanType: REPLACING },
+    [
+      {
+        $set: {
+          pending: {
+            $concatArrays: [withoutMine(height), [{ $literal: { height, at, owner: WRITER } }]],
+          },
+          lastUpdateTime: at,
+        },
+      },
+    ],
+    { upsert: true }
+  );
+}
+
+/** This process's rewrite of `height` got to its end. */
+export async function releaseHold(height: number): Promise<void> {
+  await markers().updateOne({ scanType: REPLACING }, [
+    { $set: { pending: withoutMine(height), lastUpdateTime: '$$NOW' } },
+  ]);
+}
+
+/**
+ * The holds placed on `height` at or before `upTo` go, whoever placed them: for
+ * finishReplacements(), once it has rewritten a height that nobody came back to.
+ */
+export async function releaseHoldsUpTo(height: number, upTo: Date): Promise<void> {
+  const left = { $and: [{ $eq: ['$$this.height', height] }, { $lte: ['$$this.at', upTo] }] };
+  await markers().updateOne({ scanType: REPLACING }, [
+    {
+      $set: {
+        pending: {
+          $filter: { input: { $ifNull: ['$pending', []] }, cond: { $not: [left] } },
+        },
+        lastUpdateTime: '$$NOW',
+      },
+    },
+  ]);
+}
+
+/** The heights being rewritten, lowest first; with `before`, those held at or before that time. */
+export async function heldHeights(before?: Date): Promise<number[]> {
+  const doc = (await markers().findOne({ scanType: REPLACING })) as { pending?: Hold[] } | null;
+  const heights = (doc?.pending ?? [])
+    .filter((hold) => !before || hold.at <= before)
+    .map((hold) => hold.height);
+  return [...new Set(heights)].sort((a, b) => a - b);
+}
+
+/** The lowest of the held heights within [from, to]; null when none is. */
+function firstHeldWithin(held: number[], from: number, to: number): number | null {
+  return held.find((height) => height >= from && height <= to) ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Markers
 
 /** The marker, created at -1 when missing. */
 export async function loadRangeScan(scanType: RangeScanType): Promise<RangeScanState> {
@@ -60,16 +172,32 @@ const unchanged = (scanType: RangeScanType, state: RangeScanState) => ({
   generation: state.generation,
 });
 
-/** Announce that blocks up to `to` are being rewritten. False when the marker moved meanwhile. */
+/**
+ * Announce that blocks `from`..`to` are being gone over (`from`: the block after the marker
+ * unless given). False when the marker moved meanwhile, or when a height of the range is being
+ * rewritten: read the marker and ask for the next range again.
+ *
+ * The announcement comes first, the look at the holds second. A hold placed before the look is
+ * seen here. One placed after it is followed by replaceBlock()'s rewind, which finds the
+ * announcement and bumps the generation, so completeRange() refuses the range. Either way
+ * nothing read while a height of the range was being rewritten is recorded as done.
+ *
+ * An announcement does not lower the one that stands. The job and its CLI (`--once`, `--from`)
+ * can go over the same marker at once, each with a range of its own; until 2026-12-13 the later
+ * announcement replaced the earlier one, and a rewrite of a height above the later range no
+ * longer reached the reader of the earlier one.
+ */
 export async function claimRange(
   scanType: RangeScanType,
   state: RangeScanState,
-  to: number
+  to: number,
+  from: number = state.lastScannedBlock + 1
 ): Promise<boolean> {
   const result = await markers().updateOne(unchanged(scanType, state), {
-    $set: { inFlightTo: to },
+    $max: { inFlightTo: to },
   });
-  return result.matchedCount === 1;
+  if (result.matchedCount !== 1) return false;
+  return firstHeldWithin(await heldHeights(), from, to) === null;
 }
 
 /**
@@ -93,9 +221,15 @@ export async function completeRange(
 }
 
 /**
- * Called by replaceBlock() after it rewrote `height`: rewinds every range
- * marker that covers the height, or whose announced range does. Returns the
- * number of markers rewound.
+ * Called by replaceBlock() around its rewrite of `height` (before it deletes
+ * what was indexed for an orphan, and again before it stores the block):
+ * rewinds every range marker that covers the height, or whose announced range
+ * does. Returns the number of markers rewound.
+ *
+ * The announcement goes with the bump: the job that made it is told by the
+ * generation, once. Until 2026-12-13 it stayed, and every later rewrite of a
+ * height below it bumped the marker again (its own second rewind included)
+ * until the job announced or completed its next range.
  */
 export async function rewindRangeScans(height: number): Promise<number> {
   const result = await markers().updateMany(
@@ -108,6 +242,7 @@ export async function rewindRangeScans(height: number): Promise<number> {
         $set: {
           lastScannedBlock: { $min: ['$lastScannedBlock', height - 1] },
           generation: { $add: [{ $ifNull: ['$generation', 0] }, 1] },
+          inFlightTo: null,
           lastUpdateTime: '$$NOW',
         },
       },
@@ -119,10 +254,18 @@ export async function rewindRangeScans(height: number): Promise<number> {
 /**
  * Start the next run at `fromBlock` (CLI `--from`). Transactions given up on at or after that
  * block are forgotten too, so the run tries them again (they would otherwise stay excluded).
+ *
+ * `backOnly`: only a marker that has read block `fromBlock` − 1 is moved (back, or not at all),
+ * and none is created. The update itself looks at the marker, so one that is rewound between a
+ * look at it and the reset is not put past blocks it has not read. False when nothing was moved.
  */
-export async function resetRangeScan(scanType: RangeScanType, fromBlock: number): Promise<void> {
-  await markers().updateOne(
-    { scanType },
+export async function resetRangeScan(
+  scanType: RangeScanType,
+  fromBlock: number,
+  options: { backOnly?: boolean } = {}
+): Promise<boolean> {
+  const result = await markers().updateOne(
+    options.backOnly ? { scanType, lastScannedBlock: { $gte: fromBlock - 1 } } : { scanType },
     [
       {
         $set: {
@@ -139,14 +282,98 @@ export async function resetRangeScan(scanType: RangeScanType, fromBlock: number)
         },
       },
     ],
-    { upsert: true }
+    { upsert: !options.backOnly }
   );
+  return result.matchedCount === 1 || result.upsertedCount === 1;
 }
 
-/** Transactions given up on so far (they count as having nothing to index). */
+/**
+ * The block number after `name` in a tool's arguments (`--from <block>`); undefined when the
+ * flag is not there. Decimal digits only. Until 2026-12-13 the tools read it with parseInt:
+ * `0x64` was block 0 (the whole history again), `100abc` was block 100, and a flag that came
+ * last, without its value, was passed over.
+ */
+export function blockArgument(args: string[], name: string): number | undefined {
+  const at = args.indexOf(name);
+  if (at < 0) return undefined;
+  const value = args[at + 1] ?? '';
+  const block = /^\d+$/.test(value) ? Number(value) : Number.NaN;
+  if (!Number.isSafeInteger(block)) throw new Error(`${name} needs a block number`);
+  return block;
+}
+
+/**
+ * The entries that still stand: those whose transaction is stored in the block the entry names
+ * (`blockHash`; an entry written before 2026-12-13 has the height only, and stands while the
+ * transaction is stored at that height). An entry says nothing about the same transaction in
+ * another block, and nothing once the transaction is gone.
+ */
+async function standing<T extends SkippedTransaction>(entries: T[]): Promise<T[]> {
+  if (entries.length === 0) return [];
+  const rows = (await Transaction.find({
+    hash: { $in: entries.map((entry) => entry.transactionHash) },
+  })
+    .select('hash blockNumber blockHash')
+    .lean()) as StoredTransaction[];
+  const stored = new Map(rows.map((row) => [row.hash.toLowerCase(), row]));
+  return entries.filter((entry) => {
+    const row = stored.get(entry.transactionHash.toLowerCase());
+    if (!row) return false;
+    return entry.blockHash
+      ? (row.blockHash ?? '').toLowerCase() === entry.blockHash.toLowerCase()
+      : row.blockNumber === entry.blockNumber;
+  });
+}
+
+/**
+ * Transactions given up on in the block they are stored in (they count as having nothing to
+ * index). Until 2026-12-13 an entry applied to the hash wherever it turned up, so a transaction
+ * given up on in an orphan stayed left out of the canonical block that held it too.
+ *
+ * To be read after claimRange(): a block replaced before the claim is then what this reads,
+ * and one replaced after it makes completeRange() refuse the range.
+ *
+ * The hashes are in lower case, whatever an entry spells: that is how the indexers look a
+ * transaction up.
+ */
 export async function loadSkipped(scanType: RangeScanType): Promise<Set<string>> {
   const doc = (await markers().findOne({ scanType })) as MarkerDoc | null;
-  return new Set((doc?.skipped ?? []).map((entry) => entry.transactionHash));
+  const entries = await standing(doc?.skipped ?? []);
+  return new Set(entries.map((entry) => entry.transactionHash.toLowerCase()));
+}
+
+/**
+ * The heights of [from, to] with a transaction of `entries` (a marker's `skipped`) that still
+ * stands, lowest first: what the index holds for those blocks is not all of it.
+ */
+export async function skippedHeights(
+  entries: SkippedTransaction[],
+  from: number,
+  to: number
+): Promise<number[]> {
+  const within = entries.filter((entry) => entry.blockNumber >= from && entry.blockNumber <= to);
+  const heights = (await standing(within)).map((entry) => entry.blockNumber);
+  return [...new Set(heights)].sort((a, b) => a - b);
+}
+
+/**
+ * Called by replaceBlock() for the height it rewrites: what was given up on there was given up
+ * on in a block that is going. The marker's position is not asked for: an entry can name the
+ * height while the marker stands below it.
+ */
+export async function forgetSkipped(height: number): Promise<void> {
+  await markers().updateMany(
+    { scanType: { $in: [...RANGE_SCAN_TYPES] }, 'skipped.blockNumber': height },
+    [
+      {
+        $set: {
+          skipped: {
+            $filter: { input: '$skipped', cond: { $ne: ['$$this.blockNumber', height] } },
+          },
+        },
+      },
+    ]
+  );
 }
 
 /**
@@ -205,11 +432,33 @@ export async function firstMissingBlock(from: number, to: number): Promise<numbe
 const waiting = new Map<RangeScanType, { height: number; since: number; logged: number }>();
 const WAIT_BEFORE_WARNING_MS = 10 * 60_000;
 
+/** Nothing to do at `height` for now. Says so when it takes long: nothing above it is indexed until then. */
+function waitAt(scanType: RangeScanType, height: number, head: number, message: string): null {
+  const now = Date.now();
+  const entry = waiting.get(scanType);
+  if (!entry || entry.height !== height) {
+    waiting.set(scanType, { height, since: now, logged: 0 });
+  } else if (
+    now - entry.since >= WAIT_BEFORE_WARNING_MS &&
+    now - entry.logged >= WAIT_BEFORE_WARNING_MS
+  ) {
+    entry.logged = now;
+    logger.warn(message, {
+      scanType,
+      block: height,
+      storedHead: head,
+      minutes: Math.round((now - entry.since) / 60_000),
+    });
+  }
+  return null;
+}
+
 /**
  * The next range of a range indexer: from its marker towards the confirmed head (stored head −
- * `confirmations` − 1), at most `rangeBlocks` long and never past a block that is not stored
- * (storedRange). Null when there is nothing to do now. `firstBlock` is where this explorer's
- * history starts (config.json `startBlock`).
+ * `confirmations` − 1), at most `rangeBlocks` long, never past a block that is not stored
+ * (storedRange) and never into a height that is being rewritten (heldHeights). Null when there
+ * is nothing to do now. `firstBlock` is where this explorer's history starts (config.json
+ * `startBlock`).
  */
 export async function nextStoredRange(
   scanType: RangeScanType,
@@ -223,33 +472,24 @@ export async function nextStoredRange(
     waiting.delete(scanType);
     return null;
   }
-  const range = await storedRange(from, Math.min(from + options.rangeBlocks - 1, confirmedHead));
+  let wanted = Math.min(from + options.rangeBlocks - 1, confirmedHead);
+  // the same question claimRange() asks of the range it is given
+  const held = firstHeldWithin(await heldHeights(), from, wanted);
+  if (held === from) {
+    // replaceBlock() is at work on it, or the listener finishes it (finishReplacements())
+    return waitAt(scanType, from, head, 'Range scan: waiting for a block that is being replaced');
+  }
+  if (held !== null) wanted = held - 1;
+  const range = await storedRange(from, wanted);
   if (range) {
     waiting.delete(scanType);
     return range;
   }
-  // The sync fills the block in (a backfill under way, or the next start of the sync job).
-  // Say so when it takes long: nothing above this height is indexed until then.
-  const now = Date.now();
-  const entry = waiting.get(scanType);
-  if (!entry || entry.height !== from) {
-    waiting.set(scanType, { height: from, since: now, logged: 0 });
-  } else if (
-    now - entry.since >= WAIT_BEFORE_WARNING_MS &&
-    now - entry.logged >= WAIT_BEFORE_WARNING_MS
-  ) {
-    entry.logged = now;
-    logger.warn('Range scan: waiting for a block that is not stored', {
-      scanType,
-      block: from,
-      storedHead: head,
-      minutes: Math.round((now - entry.since) / 60_000),
-    });
-  }
-  return null;
+  // the sync fills the block in (a backfill under way, or the next start of the sync job)
+  return waitAt(scanType, from, head, 'Range scan: waiting for a block that is not stored');
 }
 
-/** Remember a transaction that was given up on (newest 100 are kept). */
+/** Remember a transaction that was given up on in its block (newest 100 are kept). */
 export async function recordSkipped(
   scanType: RangeScanType,
   entry: SkippedTransaction

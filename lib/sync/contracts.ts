@@ -121,7 +121,8 @@ export const registerContract = async (
       if (name && symbol) {
         tokenName = String(name);
         tokenSymbol = String(symbol);
-        tokenDecimals = decimals ? Number(decimals) : 18;
+        // a token may have 0 decimals; only an unanswered call falls back to 18
+        tokenDecimals = decimals === null || decimals === undefined ? 18 : Number(decimals);
 
         // Only set as ERC20 if not already detected as NFT
         if (tokenType === 'Contract') {

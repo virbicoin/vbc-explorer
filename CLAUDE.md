@@ -121,7 +121,6 @@ lib/                    # ユーティリティライブラリ
   config.ts             # サーバー側設定
   db.ts                 # データベース接続
   env.ts                # .env / .env.local の読み込み（tools の最初の import。資格情報はログに出さない）
-  etherUnits.ts         # 単位変換
   price-service.ts      # 価格データサービス
   reward-schedule.ts    # ブロック報酬スケジュールの計算（純粋モジュール、クライアント/サーバー共用。値は config.json の rewards、サーバーは getRewardSchedule()）
   stats.ts              # 統計ユーティリティ
@@ -134,7 +133,7 @@ tools/                  # ブロックチェーン同期用 CLI ツール
   sync.ts               # ブロックチェーン同期
   tokens.ts             # トークンデータ同期（NFT / ERC20 / VRC-1155、DEX の LP、Launchpad）
   internal-txs.ts       # コールトレースから内部取引を索引（--once / --from / --status）
-  logs.ts               # レシートからイベントログを索引（--once / --from / --status）
+  logs.ts               # レシートからイベントログを索引（--once / --from は読み直し / --status）
   richlist.ts           # リッチリスト（残高の差分更新。--from 0 でやり直し）
   price.ts              # コインの価格（Market）
   optimize-indexes.ts   # スキーマ定義インデックスの作成/確認（--dry-run / --check）
@@ -316,8 +315,10 @@ const priceData = await getNativePrice();
 
 ### レート制限（`lib/security/rate-limits.ts`）
 - クライアント IP は `getClientIp()` が **信頼ヘッダ 1 本**（`TRUSTED_IP_HEADER`、既定 `X-Client-IP`。nginx が Cloudflare の `CF-Connecting-IP` から付け直す）だけから取る。`X-Forwarded-For` / `X-Real-IP` は読まない（クライアントが詐称できるため）。不正・欠落なら `unknown` バケット（上限 1/10）
-- バケットは `RATE_LIMITS` に集約（キーは `バケット名:ip`）: `api` 100/分、`verify` 5/分（コンパイル自体はワーカーキューが直列化するので mutex は持たない）、`interact` 30/分、`tokenMetadata`（`/api/tokens/[address]?tokenId=`）10/分、`write` 10/分（`POST /api/launchpad/register` と `POST /api/launchpad/sync`）、`launchpad` 30/分、`relay` 60/分。CSV export は従来の独自上限
-- **DEX の外部向け API（`/api/dex/geckoterminal/*`・`/api/dex/cmc/*`・`/api/dex/defillama/*` の 23 ルート）も `api` バケット**（2026-12-07。それまで制限がなかった）。GeckoTerminal の系統は `enforceRateLimit(request, 'api', { format: 'jsonapi' })` で、429 もその系統のエラーの形（`{ errors: [{ status: '429', title }] }`）で返す。CMC と DefiLlama は既定の形。`tests/api/dex-rate-limits.test.ts` がこの 3 系統のルートをディスクから探して全部確かめるので、ルートを足して制限を入れ忘れるとテストが落ちる。DEX の画面が読む `/api/dex/config`・`pairs`・`pools/[address]`・`stats`・`tokens` と `GET /api/contract/[address]` も 2026-12-08 から `api` バケット（既定の形の 429）。同じテストが `app/api/dex` の下の全ルートとこのルートを確かめるので、制限のない API ルートはもうない（v2 は `v2Route` が、CSV の書き出しは自前の 10/分 がかける）
+- IPv6 は /64 で数える（`rateLimitSubject()`。IPv4 射影の IPv6 は IPv4 として）。制限の表は 50,000 件まで（満杯なら、2 分使われていない項目、次に最後に使われたのが古い順に、90% まで減らす）。429 を数える表も 10,000 アドレスまで。「修正（2026-12-13）: 外部レビューの残り（r58）」
+- バケットは `RATE_LIMITS` に集約（キーは `バケット名:ip`）: `api` 100/分、`verify` 5/分（コンパイル自体はワーカーキューが直列化するので mutex は持たない）、`interact` 30/分、`tokenMetadata`（`/api/tokens/[address]?tokenId=`）10/分、`write` 10/分（`POST /api/launchpad/register` と `POST /api/launchpad/sync`）、`launchpad` 30/分、`relay` 60/分、`trace` 30/分（v2 の raw-trace）、`bulk` 10/分（Etherscan 形式の一覧で 1 ページ 1,000 行を超える要求。`listcontracts` は 100 行を超える要求）、`scan` 10/分（アドレスの CSV の書き出しと、トークン承認の走査）。`trace` と `bulk` は `api` とは別に、重ねて数える
+- **ルートの上限は `enforceRateLimit(request, 'バケット名')` か `withRateLimit()` で書く。`checkRateLimit()` をルートから直接呼ばない。** 引数は（キー、一度に使える数、**1 秒あたり**に戻る数）で、「1 分あたり」ではない。CSV の書き出しは `checkRateLimit(key, 60, 10)` と書いて「1 分 10 回」のつもりだったが、実際は一度に 60 回・1 分に 600 回まで通していた（2026-12-13 に `scan` へ）
+- **DEX の外部向け API（`/api/dex/geckoterminal/*`・`/api/dex/cmc/*`・`/api/dex/defillama/*` の 23 ルート）も `api` バケット**（2026-12-07。それまで制限がなかった）。GeckoTerminal の系統は `enforceRateLimit(request, 'api', { format: 'jsonapi' })` で、429 もその系統のエラーの形（`{ errors: [{ status: '429', title }] }`）で返す。CMC と DefiLlama は既定の形。`tests/api/dex-rate-limits.test.ts` がこの 3 系統のルートをディスクから探して全部確かめるので、ルートを足して制限を入れ忘れるとテストが落ちる。DEX の画面が読む `/api/dex/config`・`pairs`・`pools/[address]`・`stats`・`tokens` と `GET /api/contract/[address]` も 2026-12-08 から `api` バケット（既定の形の 429）。同じテストが `app/api/dex` の下の全ルートとこのルートを確かめるので、制限のない API ルートはもうない（v2 は `v2Route` が、CSV の書き出しと承認の走査は `scan` がかける。この 2 つのルートも同じテストが確かめる）
 - 各 route.ts の先頭で `enforceRateLimit(request, 'api')` か `withRateLimit('verify', handler)` を呼ぶ。超過は 429 + `Retry-After`、`logger.warn` で記録。同一 IP が 1 分に 20 回 429 になると警告 1 行（crowdsec の種）。`proxy.ts`（Edge）には Map ベースの制限を置かない
 - nginx 側の設定例は `docs/nginx-explorer.conf.example`
 
@@ -396,22 +397,15 @@ import {
   isValidImageUrl,
   sanitizeImageUrl,
   validatePagination,
-  checkRateLimit, 
-  getClientIp,
-  getSecurityHeaders 
+  getSecurityHeaders
 } from '@/lib/security';
+import { enforceRateLimit } from '@/lib/security/rate-limits';
 
 // API ルート内 - 完全な例
 export async function GET(request: NextRequest) {
-  // 1. レート制限
-  const clientIp = getClientIp(request);
-  const rateLimit = checkRateLimit(`endpoint:${clientIp}`, 60, 30);
-  if (!rateLimit.allowed) {
-    return NextResponse.json(
-      { error: 'Rate limit exceeded', retryAfter: rateLimit.resetIn },
-      { status: 429, headers: getSecurityHeaders() }
-    );
-  }
+  // 1. レート制限（バケットは lib/security/rate-limits.ts の RATE_LIMITS。超えていれば 429 の応答が返る）
+  const limited = enforceRateLimit(request, 'api');
+  if (limited) return limited;
 
   // 2. 入力検証
   const address = searchParams.get('address');
@@ -448,10 +442,10 @@ export async function GET(request: NextRequest) {
 - 転送のキーは VRC-20 も VRC-721 も `transactionHash + logIndex`（イベント 1 件につき 1 文書。`lib/sync/token-transfers.ts`）。VRC-721 は 2026-12-01 まで `tokenAddress + tokenId + blockNumber + to` で、同じブロックの中で同じ ID が同じ相手に 2 回渡る（A→B→A→B）と 1 文書に上書きされ、保有者が狂った。`logIndex` のない VRC-721 の文書は旧形式で、`updateToken()` がそのコレクションの全履歴を先頭ブロックから読み直せた回に、新形式を書いてから消す（`legacyNftTransferFilter()`。VRC-20 のときと同じやり方。ノードがログを返さなかった回は消さない）
 - **VRC-721 の ID は正確な値で保存する**（`nftTokenId()`）: 2^53 − 1 までは数値（今までの文書と同じ）、それを超えたら 10 進文字列。ID は uint256 で、`Number()` に通すと 2^53 と 2^53 + 1 が同じ値になり、2 個のトークンが 1 個と数えられた。ID を数値として引き算・`Number()` しない。並べるのは `compareNftTokenIds()`、URL やリクエストの ID は `parseNftTokenId()`、所有者の計算（`calculateNftOwnership()`）のキーも `nftTokenId()` を通した値。文字列の ID の文書はドライバーで読む・絞る（Mongoose は Number にキャストする。VRC-1155 と同じ）。`tokenURI` は `BigInt(id)` で呼ぶ
 - **保有者の並び順はイベントの順**: NFT の転送は `{ blockNumber: 1, logIndex: 1 }` で並べる（同じブロックの転送は時刻が同じ）
-- **リオーグで転送を失ったトークンは、保有者を作り直す**: `replaceBlock()` が、消す転送のトークンの `tokens.reorgedTransfers` を 1 増やす（消す前に。置き換え後の範囲にそのトークンの転送がなければ、ほかに再計算のきっかけがなく、消えた転送の保有者が残っていた）。`updateToken()` は新しい転送があるとき**か** `reorgedTransfers > 0` のときに `recomputeHolders()` を呼び、0 に戻す。VRC-1155 は `syncErc1155Range()` が同じことをする
+- **リオーグで転送を失ったトークンは、保有者を作り直す**: `replaceBlock()` が、消す転送のトークンの `tokens.reorgedTransfers` を、消す前と消した後に 1 ずつ増やす（置き換え後の範囲にそのトークンの転送がなければ、ほかに再計算のきっかけがなく、消えた転送の保有者が残っていた。消した後の 1 回は 2026-12-13 から: 消す前の印だけだと、トークンのジョブが、転送がまだ残っているうちに印を見て保有者を計算し、印を消せた）。`updateToken()` は新しい転送があるとき**か** `reorgedTransfers > 0` のときに `recomputeHolders()` を呼び、0 に戻す。VRC-1155 は `syncErc1155Range()` が同じことをする
 - `updateToken()` の最後の位置の更新は、読み始めたときの `transfersScannedTo` と `reorgedTransfers` が変わっていないときだけ行う（その間に `replaceBlock()` が巻き戻した位置を上書きしない。上書きすると、その高さを読み飛ばす）
 - 新しいトークンの判定は `probeToken()` だけ: name・symbol・decimals が答えれば VRC-20、そうでなく `supportsInterface(0x80ac58cd)` が true なら VRC-721、false を返したときだけ `tokenURI(1)` を試す（revert したら試さない。判定を広げると再スキャンで登録が増える）
-- **「トークンではない」と決めるのは、コントラクトが答えたときだけ**（2026-12-01）: `probeToken()` は、呼び出しが失敗しても、ノードが不在（`nodeIsAway()`、`lib/web3/provider.ts`: その呼び出しに応答がなく、ブロック番号にも答えない）なら判定せずに例外を投げる。`scanForTokens()` は位置を未確認の作成の手前に残して次の回にやり直し、`adoptContractsCreatedByContracts()` は確認済みの印を付けない。それまでは失敗をすべて「トークンではない」と扱って位置を進めていたので、ノードの再起動に重なった作成は `--rescan` するまで登録されなかった（本番で起きた形跡はない。コードを読んで見つけた）
+- **「トークンではない」と決めるのは、コントラクトが答えたときだけ**（2026-12-01）: `probeToken()` は、呼び出しが失敗しても、ノードが不在（`nodeIsAway()`、`lib/web3/provider.ts`: その呼び出しに応答がなく、ブロック番号にも答えない）なら判定せずに例外を投げる。`scanForTokens()` は位置を進めずに次の回にやり直し（2026-12-13 からは範囲ごとにやり直す。それまでは未確認の作成の手前まで進めていた）、`adoptContractsCreatedByContracts()` は確認済みの印を付けない。それまでは失敗をすべて「トークンではない」と扱って位置を進めていたので、ノードの再起動に重なった作成は `--rescan` するまで登録されなかった（本番で起きた形跡はない。コードを読んで見つけた）
   - 応答はないがノードがほかの要求には答える場合（その呼び出しだけがノードの手に余る）は、コントラクトの側の問題として「トークンではない」にする。待つと、走査がそのコントラクトで止まり続ける
   - VRC-1155 の索引も同じ（`createErc1155Node().call`）: 「ERC-1155 ではない」と空の名前は一度記録すると直らないので、ノードが不在のときは範囲ごとやり直す
   - **失敗を「コントラクトの答え」として永続的に記録する処理を足すときは、`nodeIsAway()` で分ける。** Ovbc では revert も接続の失敗もログ上は同じ「RPC Request failed.」に見える
@@ -488,7 +482,7 @@ export async function GET(request: NextRequest) {
 - `tokentransfers` - トークン転送イベント（モデル `TokenTransfer`。フィールドは tokenAddress / transactionHash / from / to / value / tokenId（NFT のみ） / logIndex（VRC-20・VRC-1155。イベント 1 件につき 1 文書） / blockNumber / timestamp(Date)。VRC-1155 は `tokenType: 'VRC-1155'`・`batchIndex`・`operator` も持ち、`tokenId` は 10 進文字列）
 - `InternalTransaction` - 内部取引（コールトレースの各フレーム。`tools/internal-txs.ts` が書く）
 - `tokenholders` - トークン保有者残高（モデル `TokenHolder`）
-- `scan_progress` - 進捗マーカー（モデル `ScanProgress`）: `tokens`（tools/tokens.ts）、`sync`（リスナー位置）、`reorg-pending`（maxReorgDepth 超のリオーグ範囲。`meta` に from/to）、`repair`（repair-chain の再開位置）、`internal-transactions` と `erc1155`（範囲索引器。`generation` / `inFlightTo` / `skipped` を持つ）
+- `scan_progress` - 進捗マーカー（モデル `ScanProgress`）: `sync`（リスナー位置）、`reorg-pending`（maxReorgDepth 超のリオーグ範囲。`meta` に from/to）、`repair`（repair-chain の再開位置）、`internal-transactions`・`erc1155`・`logs`・`tokens`（範囲索引器。`generation` / `inFlightTo` を持ち、ログと内部取引は `skipped` も。`tokens` は tools/tokens.ts のトークンの作成の走査で、2026-12-13 から範囲索引器）、`replacing`（`replaceBlock()` が書き換えている高さ。`pending` に高さ・時刻・書き手）
 - `Account` - アカウント残高
 - `Market` - 複数ソースからの価格データ（price.ts が更新）
 - `DexSwap` - 2026-12-01 から読まない（DEX の API はペアのイベントを `Log` から読む）。本番には残してある
@@ -611,7 +605,7 @@ Launchpad トークン（例: STEN/VBCAT）のアイコンが消える場合、�
 2026-11-27 まで、同期・統計・トークン・richlist・価格・内部取引は pm2 の別アプリ 6 つで、どれを起動するかは `ecosystem.config.json` の固定の一覧が決めていた（`config.json` の切り替えとは別管理。本番は 7 プロセス・428 MB）。richlist は計算を 1 回しかせず（本番で残高が 2 日古かった）、`tools/sync.ts` は stats / richlist / tokens / all のモードも持ち、`npm run all` は price と内部取引を含まない半端な重複だった。ユーザーの指示（「単純化」「ファイルを増やさない」）で次の形にした。
 
 ### 設計ルール（必ず守る）
-- **pm2 のアプリは `explorer` だけ。** `npm start`（`next start`）が起動すると `instrumentation.ts` が `tools/worker.ts` を子プロセスで起動する（本番のみ。`EXPLORER_WORKER=off` で止め、別のホストで `npm run worker` を動かせる。`npm run dev` では `EXPLORER_WORKER=on` のときだけ）。子プロセスにするのは、同期の重い処理で画面を遅くしないためと、ジョブの失敗でサイトを止めないため。子が終わったら 60 秒後に起動し直し、サーバーが止まると一緒に止まる（IPC が切れたら自分で止まる）。止めるときは同期のバッファのブロックを書いてからすぐ終わる（DB を先に閉じると、書き込み中のジョブが全部失敗をログに出していた。ジョブは保存済みの位置から再開し、書き込みは upsert）
+- **pm2 のアプリは `explorer` だけ。** `npm start`（`next start`）が起動すると `instrumentation.ts` が `tools/worker.ts` を子プロセスで起動する（本番のみ。`EXPLORER_WORKER=off` で止め、別のホストで `npm run worker` を動かせる。`npm run dev` では `EXPLORER_WORKER=on` のときだけ）。子プロセスにするのは、同期の重い処理で画面を遅くしないためと、ジョブの失敗でサイトを止めないため。子が終わったら 60 秒後に起動し直し、サーバーが止まると一緒に止まる（IPC が切れたら自分で止まる）。止めるときはすぐ終わる（書き出すバッファはない。DB を先に閉じると、書き込み中のジョブが全部失敗をログに出していた。ジョブは保存済みの位置から再開し、書き込みは upsert）
 - **どのジョブを動かすかは `lib/features.ts` の `planJobs()` だけが決める**（`config.json` の機能の切り替え、`traces.url` / `TRACE_RPC_URL`、`currency.priceApi`）。`npm run worker -- --plan` で一覧と理由が出る。pm2 の構成にジョブを並べない
 - **ジョブは共有の設定を書き換えない。** 全ジョブが 1 つのプロセスで `lib/config.ts` の同じオブジェクトを読むので、`readConfig()` の値は凍結してある（書き換えると TypeError）。ツール固有の設定（sync のコマンドライン引数など）はコピーに置く。2026-11-27 まで同期ジョブが起動時に生の config.json をこのオブジェクトに上書きしており、チェーンから読んだ DEX の設定（factory・ペア・トークン）が同じワーカーのトークン・価格ジョブから消えていた（本番は config.json に全部書いてあるので表に出ていなかった）
 - ジョブのログは AsyncLocalStorage で `[job名]` を付ける。ジョブの起動が失敗したらそのジョブだけ 1 分（最大 10 分まで倍）後にやり直す
@@ -663,6 +657,98 @@ DEX・Token Launchpad・ブリッジ・richlist は任意の機能で、すべ�
 - 埋め戻しは explorerDB への書き込みなので、コマンドを名指しした承認が要る。先に `--dry-run` で件数を見る。TK01 では 60 万ブロックが 358 秒（毎秒約 1,700）で、外す前の値と指紋が一致した
 - **本番 TK04 は 2026-11-30 に実施済み**（承認あり）: 3,248,862 ブロックを 31 分で埋め、不一致 0。無作為の 40 ブロックがノードと一致し、`receiptRoot` のないブロックは 0 件。元に戻すための一覧（先に値があった 3,085 個の高さ）は TK04 の `/home/aoi/backup/r36-receiptroot-had.txt`
 - v2 の `receipts_root` が全ブロックで埋まった。直後の夜のバックアップは Block の差分が大きい
+
+## 修正（2026-12-13）: Etherscan 形式の getLogs は索引から（8-2）
+
+外部レビュー（2026-12-12 の 8 回目、「中」）の指摘。以前の `logs/getLogs` は `fromBlock`〜`toBlock`（既定は `earliest`〜`latest`）をそのままノードの `eth_getLogs` に渡し、答えを全部メモリーに読んでから 1,000 行のページを切っていた。ログの多いアドレスの全履歴を聞かれると、ノードもエクスプローラーも毎回その全部を扱った。
+
+- **索引が持つブロックは `Log` から読み、その先だけをノードに聞く。** 索引の位置は scan_progress `logs` の `lastScannedBlock`（読むだけ。印は作らない）。ノードに聞くのは、ふだんは確定の窓の十数ブロック。並びは古い順（ブロック・`logIndex`）で、索引の行のあとにノードの行が続く。索引の行を越えたページは、先にノードに聞き、ノードに行があるときだけ索引の件数を数える（件数は一致する行を全部読む。ノードに行がなければ、そのページは空）
+- 索引の先が 1,000 ブロック（`MAX_NODE_LOG_BLOCKS`）を超える範囲は断る（「Logs are indexed up to block N: ask for at most 1000 blocks after it」）。索引が追いついていない間（新しい環境や、ジョブが止まっていたあと）は、新しいブロックを含む広い範囲が断られる。黙って索引の分だけ返さない
+- `page × offset` は 100,000 まで。`bulk` には数えない（1,000 行が getLogs の既定のページ）
+- **索引の検索は、1 回の要求で合わせて 10 秒まで**（`LOG_QUERY_MS`）: 対象は `Log` のページの検索と件数の検索で、読み直しの分も同じ 10 秒から使う。どの検索も、始める時点の残り時間だけをもらい（`timeLeft()`。その前にノードの答えを待った時間も減っている）、残りがなければ始めない（MongoDB は `maxTimeMS(0)` を「制限なし」と読むので、0 は渡さない）。そのときの答えは「Query timed out: narrow the block range」で、MongoDB が検索を途中で打ち切ったとき（エラーコード 50）も同じ文にする（「Error fetching logs」はほかの失敗だけ）。時刻とガスの引き当て（`Block`・`Transaction`。そのページの高さとハッシュで引く）は、これとは別に各 10 秒
+- トピックだけの検索（アドレスなし）は、ブロックの索引で範囲を読みながらトピックを比べる（トピックの索引は作っていない）。VirBiCoin の量では軽いが、ログの多い鎖では時間切れになりうる
+- **索引が持っていないブロックを、空として答えない。**
+  - `startBlock`（config.json。既定 0）より下: 索引はそこから始まる。`earliest` と、`fromBlock` のない要求は `startBlock` から読む。数で指定した `fromBlock` / `toBlock` が `startBlock` より小さければ断る（「Logs are indexed from block N: ask from there (earliest)」）。`startBlock` が 0（VirBiCoin）なら何も変わらない
+  - 索引が諦めた取引（scan_progress `logs` の `skipped`。ノードがレシートを返さなかった）のあるブロック: 索引から読む範囲にそのブロックがあれば断る（「Logs of block N are not indexed (a receipt could not be read): ask for the blocks before and after it」）。その前後の範囲は答える。記録が今も有効か（その取引が、記録の言うブロックに今も保存されているか）は `skippedHeights()`（`lib/sync/range-scan.ts`）で見る。記録は、印の位置と同じ 1 回の読み取りで読む
+  - 印を先へ置く操作も断る: `npm run logs -- --from <block>` は印を**戻すだけ**（`restartLogIndex()`、`tools/logs.ts`）。索引がまだ読んでいないブロックより先を指すと、間のブロックが「読んだ」ことになり、getLogs はそこを索引から「ログなし」と答えるので、何も書かずにエラーで終わる（終了コード 1。印がまだないときも同じ）。`startBlock` 以下の値は「最初から」（`--from 0` はいつでも通る）。履歴を途中のブロックから始めたいときは config.json の `startBlock`。以前（3c5f935 まで）は、`--from` の言う位置にそのまま印を置いた
+- **索引は印で信じ、印はページを読む前と後の 2 回読む**（`logIndexPosition()`: scan_progress `logs` の `lastScannedBlock` と `generation`）。`replaceBlock()` は孤児の行を消す**前に**印を巻き戻す（`generation` が増える）ので、前後で `generation` が同じで位置が下がっていなければ、読んでいる間にそのページの行は消えていない。変わっていたら、0.2 秒（3 回目の前は 0.4 秒）待ってから、そのときの印で読み直す（3 回まで。印を動かした書き換えはまだ続いているので、すぐ読み直すとまた当たる）。それでも動いていれば「Logs are being re-indexed: try again」（修復や長いリオーグが、索引済みのブロックを書き換えている最中）。読み直す前に 10 秒を使い切っていたときも、読み直さずにこの文で答える（印が動いたことのほうを伝える）。印を 1 回読むだけだと、そのあとに巻き戻しと削除が入ったページから、行が黙って欠ける。索引から何も読まなかったページ（全部が索引の先、または断った範囲）は印に左右されないので、照らさない。ノードの `eth_getLogs` の呼び出しは、この 10 秒では打ち切らない（クライアントの待ち時間 30 秒のまま）
+- `earliest` / `latest` は大文字小文字を問わない。`toBlock` が `fromBlock` より小さい範囲は、索引もノードも見ずに空の一覧。保存値のない項目（`timeStamp`・`gasPrice`・`gasUsed`）は空文字、位置（`logIndex`・`transactionIndex`）は `0x0`（数でない保存値で 500 にしない）
+- **`timeStamp`・`gasPrice`・`gasUsed` は、そのログの名指すブロックのものだけ**: ノードから来た行（確定の窓）は、ノードが置き換えたばかりの高さだと、保存されているブロックと取引がまだ前の枝のもののことがある。時刻は保存済みのブロックのハッシュが、ガスの 2 つは保存済みの取引の `blockHash` が、ログの `blockHash` と同じときだけ入れる（`ofBlock()`。大文字小文字は問わない。どちらかのハッシュが分からないときは、違うと見なさない）。違えば空文字（別のブロックの値を出さない）。`gasPrice` もブロックごとの値として扱う（ベースフィーのある鎖では、保存されているのはそのブロックで払われた価格）。以前は、時刻は高さ、ガスは取引のハッシュだけで引いていた
+- テスト: `tests/api/etherscan-compat.test.ts` の `logs/getLogs`（索引だけで答える範囲、索引とノード、ページが境目をまたぐ、索引の先が長すぎる範囲、読んでいる間に索引が巻き戻されたときの読み直し、索引が先へ進んだだけのページはそのまま使うこと、巻き戻しが続くときの答え、制限時間を使い切ったら読み直さないこと、索引の検索がそれぞれ残り時間だけをもらうこと、残りがなければページの検索も件数の検索も始めないこと、MongoDB に打ち切られた検索の答え、索引から読まなかったページは印と照らさないこと、ノードに行がないときは件数を数えないこと、保存値の欠けた行、時刻とガスをログの名指すブロックからだけ入れること、`startBlock` より下の範囲、索引が諦めた取引のあるブロックを含む範囲と、その取引がそのブロックになくなったあと）
+- 本番反映時の注意: 通常の手順だけ（config.json の変更はない。DB は次の節の「本番反映時の注意」）。反映の前に `npm run logs -- --status` で、`lastScannedBlock` が先端 − 13 付近で `skipped` が空なことを確かめる（読むだけ。`skipped` に有効な記録があると、そのブロックを含む範囲の getLogs は断られる）
+
+## 修正（2026-12-13）: 外部レビューの残り（r58）
+
+2026-12-12 の外部レビューの 7 回目（外向きの守り）・8 回目（データ API）・12 回目（同期）の指摘のうち、判断の要らないものを直した。コミットの前に全体を 2 つの外部レビューにかけ直し、そこで出た指摘（リオーグと範囲索引器の競合、諦めた取引の記録、トークンの作成の走査、一括取り込み、getLogs、取引ページのログ、CLI の `--from`、`/api/web3relay`）も入れた。どれもコードを読んで見つけたもので、本番で起きた形跡は確かめていない。
+
+- **レート制限は IPv6 を /64 で数える**（7-4）: `getClientIp()` は `rateLimitSubject()`（`lib/security/validation.ts`）を通した値を返す。IPv6 は先頭 64 ビット（`2001:db8:1:2::/64`。利用者 1 人に渡される単位で、その中のアドレスは利用者が自由に使える）、IPv4 射影の IPv6（`::ffff:203.0.113.5`）は IPv4 のまま。以前は 1 アドレスごとに数えていて、/64 の中でアドレスを替えればどの上限も越えられた
+- **レート制限の表に上限**: 50,000 件（`MAX_RATE_LIMIT_ENTRIES`）。満杯のときに新しい相手が来たら、2 分使われていない項目（どのバケットも 1 分で満杯に戻るので、消しても新しい項目と同じ）、次に最後に使われたのが古い順に、90% まで減らしてから足す（Map の並びを、使うたびに末尾へ移す）。作られた順に消すと、上限に達したまま来続けている相手が、新しいアドレスで表を埋められたときに最初に忘れられ、また通される。以前は 1 時間ごとの掃除だけで、アドレスを替え続ける相手に表を太らされた
+- **429 を数える表にも上限**: 10,000 アドレス（`MAX_DENIED_IPS`）。超えたら 1 分を過ぎた記録を消し、それでも超えていれば古い順に 90% まで消す（消えたアドレスは、警告までの数が 1 からになるだけで、拒否は変わらない）。以前は 1 分を過ぎた記録を消すだけで、1 分のうちに 10,000 を超えるアドレスが拒否されると、表は増え続け、拒否のたびに端から端まで読まれた
+- **CSV の書き出しと承認の走査は `scan`（10/分）**: `GET /api/address/[address]/export` は自前の `checkRateLimit(key, 60, 10)`（「1 分 10 回」のつもりで、実際は一度に 60 回・毎秒 10 回の補充）、`…/approvals` は `api`（100/分。文書には 6/分とあった）で数えていた。どちらも `enforceRateLimit(request, 'scan')` にした
+- `runExclusive` とバケットの `exclusive` を消した（7-10。どのバケットも使っておらず、後片付けの比較は常に偽だった）
+- **コンパイラの取得**（7-3）: 0.4.11 より古い版は断る（standard JSON を読めない。ダウンロードもしない）。ダウンロードは 1 つずつで、ほかの版の待ちは 2 つまで（`MAX_WAITING_DOWNLOADS`。超えたら `CompilerDownloadBusyError` → 503 `COMPILER_BUSY`・`Retry-After: 30`）。**待ちの場所を取るのはリリースの版だけ**: list.json にない版（でたらめな版番号）は、待ちに入る前に断る（`findReleaseBuild()`。list.json は同時の要求が 1 回の取得を共有する）。待ちに入ってから確かめると、でたらめな版が待ちの 2 つを占め、本物の版の要求が「混雑」で断られる。以前は待ちに上限がなく、版を替えた要求を並べると、1 つ 3 分まで待つダウンロードがいくらでも積まれた
+- **solc に渡す設定はコードを決める項目だけ**（7-1 の設定の部分）: `compileSettings()`（`lib/contract/verify.ts`）が `remappings`・`optimizer`・`evmVersion`・`eofVersion`・`viaIR`・`debug`・`metadata`・`libraries` を残し、`outputSelection` は検証側のものにする。`modelChecker`（SMT ソルバーを動かす。メタデータに入らず、コードも変わらない）や `stopAfter` などは落とす。`debug` はメタデータに入りコードを変えるので残す（同梱の solc 0.8.38 で確かめた）。コンパイルのメモリーの上限は下の「未決」
+- **SPDX の読み取り**（7-6）: `SPDX-License-Identifier:` のあとの、同じ行の最初の識別子だけ（英数字と `.+-`、64 文字まで。間に入ってよいのは空白・タブ・開き括弧）。`(MIT OR Apache-2.0)` は MIT、`MIT*/` は MIT。HTML のような値と、次の行の語は読まない（以前のパターン `\s*([^\s*]+)` は、どちらも読んだ）。**パターンは、どの部分も 1 通りにしか当てはまらない形にする**: この読み取りは Web のプロセスで、誰でも送れるソース（500 KB まで）と、ライセンスが未記録のコントラクトの `/api/contract/status/[address]` の読み取りのたびに走る。空白の繰り返しを 2 つ隣り合わせると（たとえば `\s*\(?\s*`）、タグのあとに空白が 500 KB 続くソースで約 2 分かかる（手元で 4 万字 0.7 秒、2 乗で伸びる。今のパターンは 500 KB で約 1 ms。この 2 乗の形は r58 の最初の下書きにあり、コミットの前の再レビューで見つかった。本番に出たことはない）
+- **同じアドレスの検証が同時に 2 つ通っても、記録は 1 つ**（7-7）: 保存は `verified: { $ne: true }` を条件にした upsert（以前は条件なしの upsert で、後のほうが先のソースを上書きできた）。条件に合う記録がないと upsert は挿入になり、`Contract.address` の unique 索引で E11000 になる。そのときは 1 回だけやり直す: ぶつかった相手は、検証済みの記録か、その間に同期が作った未検証の記録（サーバーはこの upsert を自分ではやり直さない）。やり直しは未検証の記録なら更新し、検証済みの記録に当たったときだけもう一度 E11000 になる（→ `already-verified`）。1 回目の E11000 をそのまま `already-verified` にすると、同期と重なった検証が「検証済み」と断られる
+- `/api/contract/verify`（7-9）: 503 に DB のエラーの文を出さない。本文の型を確かめる（JSON のオブジェクト、文字列の項目、`evmVersion` は solc の名前の形（英字。`tangerineWhistle`・`spuriousDragon` のように中に大文字が入るものもある）、`optimizationRuns` は 0〜2^32−1 の整数かその文字列で null は「指定なし」、`optimization` は真偽値・数・文字列。違えば 400。以前は確かめておらず、型によっては 500 だった: `sourceCode` がオブジェクト、本文が `null` など）。optimizer は `true`・`1`・`"1"`・`"true"` で有効
+- **standard JSON の入力は、JSON の「オブジェクト」であることまで確かめる**（`standardJsonObject()`、`lib/contract/verify.ts`。画面・Etherscan 形式・v2 の standard-input が共有）: `null`・数・文字列・配列も JSON として読めるので、`JSON.parse` が通るだけでは足りない（オブジェクトでない値が、そのまま検証の流れに渡っていた）。v2 の 2 つの検証ルートは、JSON として読めない本文に 400 `Invalid request body`（以前は 500）。Etherscan 形式の `POST /api` は、JSON の本文の値を文字列にして action に渡す（`readBody()`。数や真偽値はその JSON、オブジェクトで送られた standard JSON はその文字列。配列や素の値の本文は「Invalid content type」）
+- **単一ファイルの検証で solc に渡す設定は `optimizer` と `evmVersion` だけ**（`/api/contract/verify` と Etherscan 形式）: 以前は `viaIR: false` と `metadata: { bytecodeHash: 'ipfs', useLiteralContent: false }` も送っていた。この 2 つを知っている solc では既定値で、同梱の solc 0.8.38 は、あり・なしで同じコードと同じメタデータを出す（optimizer 3 通り × EVM 3 通りで確かめた）。知らないキーは何の役にも立たず、同梱の solc は知らないキーを `Unknown key` で断る（古いリリースがどう扱うかは確かめていない）
+- **Etherscan 形式**（8-1・8-3・8-4）: action の表は自分の項目だけを引く（`Object.hasOwn`。以前は普通のオブジェクトとして引いていたので、`module=account&action=constructor` で `Object(...)` が呼ばれ、応答でない値が返って 500 になった。今は「Unknown action」）。`listcontracts` は 1 ページが 100 行を超えると `bulk` にも数える（1 行が検証済みのソースと ABI を丸ごと持つ。`offset` を付けない要求は上限の 1,000 行なので数える。以前の条件はほかの一覧と同じ「1,000 行を超える」で、上限が 1,000 行のこの一覧では一度も数えられなかった）、読む項目は応答に使うものだけ（`filter=unverified` は `address` と `verified`）。`dailytx` は UTC の日で `startdate` から `enddate` まで（終わりの日を含む。以前は終わりの日の 0 時ちょうどまでしか数えなかった）、1 回 366 日まで、既定は 30 日前から今日まで、1 分キャッシュ、集計は 10 秒で打ち切り（打ち切られたときは「Query timed out: narrow the date range」）
+- **`/api/web3relay`**（7-5）: 形の違う要求は 400（`{ error: true, message }`）。コインの額（`value`・`balance`・`gasPriceEther`・`txFee`）はコインの単位（viem の `formatEther`）、`gasPriceGwei` は gwei、ノードの bigint は 10 進の文字列（以前は JSON にできず、ブロックは正しい番号でも常に `{ error: true }`、取引は `confirmations` が bigint だったので保存済みでも常に 500 だった）。以前の `lib/etherUnits.ts` は 10^18 で 2 回割っていて（1 VBC が「1e-18」、1 VBC 未満は「0」）、gwei は wei のままだった。使っていたのはこのルートだけなので、ファイルごと消した。どの応答にもセキュリティヘッダーを付ける（以前は付いていなかった）。DB につながらなくても、ノードに聞いて答える（以前は最初に DB へつなぎ、つながらなければアドレスやブロックの要求まで 500）。ノードが先端を答えないときは `confirmations: null`（保存済みの取引は、ノードがなくても答える）。法定通貨の額（`settings.useFiat`）は、DB につながっていて価格が読めたときだけ足す（価格が読めないだけで 500 にしない。DB がないときは読みに行かない: つながっていないモデルの検索は、ドライバーが諦めるまで待たされる）。記録にない値・数でない値から作る項目（`value`・`gasPriceGwei`・`gasPriceEther`・`txFee`、ブロック番号の読めない記録の `confirmations`）は null（0 にしない。数でない保存値で 500 にもしない）。`block` は 256 ビットまでの数（数値、10 進の文字列、16 進の文字列）
+- **リオーグ**（12-1・12-2・12-3）:
+  - 孤児の取引のデータを消す条件に高さも入れる（`transactionHash` と `blockNumber`。ログ・内部取引・トークン移動も同じ）。同じ取引が別の高さの正規のブロックに入っていると、ハッシュだけの条件では、そちらのデータまで消していた
+  - 確定の窓（先端 − `confirmations`〜先端）の一番下が違っていたら、**それを置き換える前に**、その 1 つ下を DB とノード（そのブロックの `parentHash`）で比べ、違えば `handleReorg()` で共通祖先まで先に置き換える。以前は窓より深いフォークを窓の下端で止め、切れ目を残していた。窓を先に直す順番だと、下へ遡る途中で失敗したとき、窓は次のポーリングで一致してしまい、その下の孤児を誰も見なくなる
+  - **`replaceBlock()` の順番**: ① その高さを「書き換え中」にする（`holdHeight()`。scan_progress `replacing`）→ ② 範囲索引器の印を巻き戻し、その高さの「諦めた取引」の記録を消す → ③ その高さにあって、ノードのブロックのものでない取引・トークン移動・ログ・内部取引を消す → ④ 正規の取引を書く → ⑤ トークンの読み取り位置と範囲索引器の印をもう一度巻き戻す → ⑥ ブロックを最後に書く → ⑦ 「書き換え中」を外す。**保存されたブロックが「その高さは済んだ」の印**で、**書き換え中の高さは範囲索引器に渡さない**（次の項目）。①〜③ と ⑦ は、その高さに片付けるものがあるとき（保存済みのブロックが別のハッシュ、ブロックはないが別のブロックの取引がある、`finishReplacements()` からの呼び出し）だけ。何もない高さ（先端の新しいブロック、穴埋め）は ④〜⑥ だけで、⑤ は穴埋めでも印を巻き戻す。② が ③ より先なのは、印で索引を信じる読み手（getLogs）が、行を消している最中の高さを索引済みと見ないため。途中で失敗したら「書き換え中」は残り、次の試行か `finishReplacements()` が書き直す。以前（3c5f935 まで）はブロックを書いてから印を巻き戻していたので、その間で失敗すると、ログ・内部取引・トークン移動を消したまま、その高さが「済み」になった
+  - **書き換え中の高さ（scan_progress `replacing`）**: 印の巻き戻しだけでは、孤児の取引を消してから正規の取引を書くまでの間に、範囲索引器がその高さを「取引なし」と読んで済みにできた（書き換えがそこで止まると、もう一度巻き戻す者がいない）。`nextStoredRange()` は書き換え中の高さの手前までの範囲しか渡さず、`claimRange()` は書き換え中の高さを含む範囲を断る。`claimRange()` は先に告知（`inFlightTo`）を書き、あとで書き換え中の高さを見る: 見たあとに始まった書き換えは、巻き戻しが告知を見つけて `generation` を上げるので、`completeRange()` が断る
+    - 記録は書き手ごと（`owner`: プロセス ID と乱数）。リスナーと `repair-chain -- --fix` が同じ高さを書き換えているとき、片方が終わっても、もう片方の記録は残る。同じプロセスのやり直しは自分の記録を置き換える（1 つの高さに 1 プロセス 1 つ）
+    - **誰も戻ってこなかった高さは、リスナーが仕上げる**（`finishReplacements()`。`tools/sync.ts` の `poll()` が毎回最初に呼ぶ）: 2 分（`REPLACEMENT_TAKEOVER_MS`）より古い記録のある高さを、低いほうから、ノードの今のブロックで書き直す。保存済みのブロックが同じハッシュでも書き直す（孤児の取引を消したところで止まり、その間にノードが元のブロックに戻ると、ハッシュは合っているのに取引がない。ほかの誰もその高さを書かない）。書き直したら、その時刻までの記録を、誰のものでも外す。ノードがその高さのブロックを返さなければ、そこでやめて次のポーリングでやり直す
+    - 受け入れた残り: 書き換えの途中で 2 分より長く止まったプロセスの記録は、リスナーに引き取られる。落ちたプロセスの記録は、起動し直しても 2 分たつまで残る（その間、範囲索引器はその高さの手前で待つ。もともと先端から確定数 + 1 だけ遅れて進むので、ふだんは追いつかない）。`poll()` の中の呼び出しには単体テストがない（`tools/sync.ts` にテストがない）
+  - **最初の候補の取引も片付ける**: ブロックの取引はブロックより先に書く。ブロックの書き込みが失敗し、次の試行までにノードのブロックが別のものに替わると、最初の候補の取引がその高さに残った（以前は、保存済みのブロックのハッシュの取引だけを探していた）。今は、その高さにあってノードのブロックのハッシュでない取引を、ブロックがなくても消す（`staleTransactions()`）
+  - **親を確かめてから書く**（`buildsOnStored()`）: ノードは 1 回に 1 つの問いに答え、その合間に枝を替えうる。書こうとするブロックの `parentHash` が、1 つ下の保存済みのブロックのハッシュと違えば書かない（`handleReorg()` の各高さ、リオーグを解決したあとの `processNewBlock()`、確定の窓の各高さ。1 つ下が保存されていなければ比べない）。リスナーは例外にして次のポーリングでやり直し、確定の窓はそこでやめる。以前は、別々の枝のブロックを重ねて保存しえた。maxReorgDepth を超えたリオーグ（`reorg-pending`）のあとは、今までどおり書いて進む
+  - 確定の窓は低いほうから比べ、ノードがヘッダーやブロックを返さない高さで、その回をやめる（以前は飛ばして上を置き換えていた。飛ばした高さが窓の一番下だと、次のポーリングでは窓がその上に動いて一致し、孤児を誰も見なくなる）
+  - **一括取り込みは `storeNewBlocks()`**（履歴の穴埋め。`tools/sync.ts` の `syncChain()` がバッチごとに呼ぶ）: **保存されていない高さだけ**を書く。① すでにブロックのある高さを外す → ② ほかのブロックが持つ取引を含むブロックを外す → ③ 範囲索引器の印を巻き戻す → ④ その高さに残っている、別のブロックの取引を消す → ⑤ 取引を書く → ⑥ ブロックを書く。以前（3c5f935 まで）は、取引をハッシュで、ブロックを高さでそのまま upsert し、そのあとで印を巻き戻していた
+    - ① 取り込みは、足りない高さを調べてからバッチを取得する。その間にリスナー（先端）や修復がその高さを書いていたら、そのまま残す（その高さの取引も書かない）。以前は、ノードが枝を替える前に取得したブロックが、新しいほうを `replaceBlock()` の手順なしに上書きできた
+    - ② `contestedHeights()`: 取得したブロックの取引が、**別の高さに保存されたブロックの取引として保存されている**（その行の `blockHash` が、その高さの保存済みのブロックのハッシュと同じ）か、同じ回の別のブロックにも入っているとき、そのブロックは書かずに次の回に回す（警告 `Blocks left for the next pass: a transaction of theirs is in another block`。次の回が取得し直す）。取引は 1 本の鎖の 1 つのブロックにしかないので、どちらかはノードが離れた枝のものだが、どちらなのかはここからは分からない。以前は取引をハッシュだけで書いたので、古い取得結果が、保存済みのブロックの取引を自分の高さへ移した。その古いブロックがあとで置き換えられると、取引は消えたままになった（持ち主のブロックはハッシュが合っているので、誰も書き直さない）。保存先の高さにブロックがない行・別のハッシュのブロックがある行（途中で止まった書き込みの残り）と、`blockHash` のない古い行は、今までどおり移す
+    - ③ が ⑥ より先: 範囲索引器は保存されていないブロックの手前で止まるので、ふだんはこの高さより下にいる。先にいた印（古い版が進めた、または保存済みより下を手で同期した）は巻き戻され、ブロックが保存されるまで最初の高さで待つ。以前はブロックを書いてから巻き戻していた（その間でプロセスが終わると、索引器は読んでいないブロックの先にいた）
+    - ④ リスナーはブロックより先に取引を書くので、ブロックの書き込みに失敗した高さには、保存されなかったブロックの取引が残る（以前は残ったまま）。削除そのものが高さとブロックを名指しする（`blockNumber` が同じで `blockHash` が違う行）。先に探してから `_id` で消す形にしない（探したあとで別の高さのブロックへ入った取引まで消す）
+    - 受け入れた残り: ② の確認から ⑤ の書き込みまでの間（ふつう数ミリ秒）に、リスナーが同じ取引を別の高さへ書いた場合は、あとから書いたほうが取る。取引を持っている保存済みのブロックのほうが孤児で、正規のブロックが穴の側にあるとき、その高さは孤児が置き換えられるまで取り込まれず、回のたびに上の警告が出る（確定の窓の中なら次のポーリングで直る。窓より下なら `repair-chain -- --fix`）
+  - `rewindRangeScans()` は告知（`inFlightTo`）も消す。以前は残り、その索引器が次の範囲を告知するか済みにするまで、告知より下の高さの書き換えのたびに（同じ書き換えの 2 回目の巻き戻しでも）`generation` が上がった
+  - **告知は下げない**（`claimRange()` は `inFlightTo` を `$max` で書く）: ジョブとその CLI（`--once`・`--from`）は、同じ印から、それぞれの範囲を同時に告知しうる（先端を読んだ時点が違えば、範囲の上端が違う）。以前は後の告知が前の告知を置き換えたので、低いほうが後から来ると、その上の高さの書き換えは告知を見つけられず（`generation` が上がらない）、高いほうの範囲を読んでいた側が、読んでいる間に書き換えられた高さを「済み」にできた
+  - 孤児の検索と削除は、どれも高さ（`blockNumber`）を条件に入れる。Transaction・Log・InternalTransaction にブロックハッシュの索引はなく、ハッシュだけの条件は全件を読んでいた
+  - `reorg-pending`（maxReorgDepth を超えたリオーグ）の記録は、前の記録を上書きせず範囲を広げる（`fromHeight` は小さいほう、`toHeight` は大きいほう。パイプラインの upsert）。maxReorgDepth を超えたときも、新しいブロックは書いて進む（記録した範囲は `repair-chain -- --fix` が直す。ここは設計どおり）
+- **諦めた取引の記録（`skipped`）はブロックごと**: 記録に `blockHash` を入れ、**その取引が、記録の言うブロックに保存されている間だけ有効**とする（`blockHash` のない以前の記録は、その取引がその高さに保存されている間。取引が保存されていなければ無効）。読むのは `loadSkipped()` と `skippedHeights()`（`lib/sync/range-scan.ts`）だけ。以前は取引のハッシュだけで見ていて、孤児の中で諦めた取引は、正規のブロックに入っても読まれなかった。索引器（ログ・内部取引）は、範囲を告知したあとに毎回読む（以前は 1 回の実行に 1 度。置き換えで `completeRange()` に断られた範囲を、古い一覧のまま読み直していた）。`replaceBlock()` は書き換える高さの記録を消す（`forgetSkipped()`）。失敗の回数も、取引のブロックが替わったら 1 から数える。`loadSkipped()` はハッシュを小文字で返す（比べる側は小文字。DB に大文字のハッシュが入る経路はないので、そろえただけ）
+- **取引ページのログ（`GET /api/tx/[hash]` の `logs`）は、索引が読んでいない取引を「ログなし」と答えない**: 索引が諦めた取引（その記録が有効な間。見るのはその取引の記録だけで、同じブロックの別の取引の記録は関係ない）と、`startBlock` より下の取引は `null`（分からない）。以前は、印がその高さを越えていれば空の一覧（ログのない取引）だった。印がまだ届いていない取引が `null` なのは今までどおり。getLogs と違い、印を読むのは 1 回だけ（書き換えの最中に当たった表示は、読み直せば直る）
+- **CLI の `--from` は 10 進の数字だけ**（`blockArgument()`、`lib/sync/range-scan.ts`。ログと内部取引の CLI）: 以前は `parseInt` で読んでいて、`0x64` はブロック 0（全履歴の読み直し）、`100abc` は 100 になり、値のない `--from`（最後の引数）は黙って無視された。今はどれも `--from needs a block number` で終わり、何も書かない。ログの CLI の `--from` は印を戻すだけ（前の節）。内部取引の CLI は、今までどおり先へも置ける（古い状態を持たないノードで、トレースできる高さから始める使い方がある。飛ばしたブロックの内部取引は読まれない）。richlist の `--from` は変えていない（`parseInt` のまま: 値がなければエラーで、`0x64` は 0 と読まれて全部を数え直す）
+- **トークンの作成の走査は範囲索引器**（`scanForTokens()`、scan_progress `tokens`。`RANGE_SCAN_TYPES` に入れた）: 保存済みの先端 − 確定数 − 1 まで、保存されていないブロックと書き換え中の高さの手前まで、1 回 100,000 ブロックずつ読む。読んでいる間にその範囲のブロックが置き換えられたら、済みにせず読み直す。以前は保存済みの先端そのものまで、保存されていないブロックを越えて進み、位置を条件なしで書いていた（あとから埋まったブロックと、読んでいる間に置き換えられたブロックの作成は、`--rescan` するまで見られなかった）。`replaceBlock()` は、孤児のない高さ（穴埋め）でもこの印を巻き戻す（以前は孤児を置き換えたときだけ、それも正規の取引を書く前に巻き戻していた）。`tokens -- --rescan` は印を消さず、0 に戻す（`resetRangeScan()`）
+- 同期の、使われていなかった書き込み（`writeBlockToDB` / `writeTransactionsToDB`。失敗で `process.exit(9)`）とバッファの書き出し（`flushPendingWrites`）を消した。ワーカーは止まるときに何も書き出さない（書き出すものがなかった）
+- `decimals()` が 0 を返したトークンを、コントラクトの記録に 18 で保存していた（12-9。`|| 18`）。0 は 0 のまま、答えがないときだけ 18
+- DEX の市場データで、配列を `Math.max(...)` / `Math.min(...)` に広げていた 4 か所を 1 回のループにした（要素が約 10 万を超えると RangeError）
+
+### 未決（ユーザーの判断待ち）
+- コンパイルのメモリー（7-1）: solc の wasm のメモリーは worker の `resourceLimits` に入らない。案: コンパイルを子プロセスにして、`--max-old-space-size` と wasm のメモリーの上限を付ける
+
+### 確かめたこと（2026-12-14、手元）
+- `npm run check`・`npm test`（82 ファイル・1,251 件）・`npm run build`（ビルドの警告 4 件は `instrumentation.ts` のもので、前の版のビルドにも同じものが出る）
+- テスト: `tests/security/rate-limits.test.ts`（/64 と射影、/64 の別のアドレスで上限を越えられないこと、表の上限、最後に使われたのが古い順に消えること、2 分使われていない項目が先に消えること、429 を数える表の上限）、`tests/api/dex-rate-limits.test.ts`（CSV の書き出しと承認の走査は 1 分に 10 回まで）、`tests/contract/compiler-cache.test.ts`（古い版はネットワークに出ずに断る、待ちは 2 つまで、でたらめな版は待ちの場所を取らない、list.json の取得は 1 回）、`tests/contract/verification-backfill.test.ts`（SPDX: 同じ行だけ、500 KB の入力でも速いこと）、`tests/api/contract-verify-source.test.ts`（型の違う本文は 400、同時の 2 つの検証で記録は 1 つ、E11000 のやり直し、`compileSettings()`、単一ファイルの設定が 2 経路とも `optimizer` と `evmVersion` だけなこと）、`tests/api/etherscan-compat.test.ts`（action の表、`listcontracts` の bulk、`dailytx`、JSON の本文の型）、`tests/api/web3relay.test.ts`（ヘッダー、数でない保存値は null、ノードの先端がないとき、法定通貨の額）、`tests/sync/reorg.test.ts`（窓より深いフォーク、maxReorgDepth 超の記録を広げる、移った取引のデータを残す、印を巻き戻してから消すこと、途中の失敗のあとのやり直し、ノードがヘッダーやブロックを返さない高さでその回をやめること、親が合わないブロックを書かないこと、最初の候補の取引、消した後の 2 回目の印、書き換える高さの「諦めた取引」を消すこと、穴埋めでも印を巻き戻すこと、書き換え中の高さ（範囲索引器に渡さない、10 分待ったときの警告、書き手ごとの記録、リスナーの引き取りとその順番）、`storeNewBlocks()`（印を先に巻き戻すこと、保存済みになった高さを残すこと、残った取引の削除とその条件、ほかのブロックが持つ取引を含むブロックを次の回に回すこと、保存先のブロックが持っていない行と `blockHash` のない行は移すこと、取引を書けなかったブロックを書かないこと））、`tests/sync/internal-transactions.test.ts` と `tests/api/logs-instances-balances.test.ts`（「諦めた取引」の記録は、記録の言うブロックに取引がある間だけ有効なこと、置き換えられたブロックの取引を同じ実行の中で読み直すこと、告知を下げないこと、戻すだけのリセット、`--from` の読み方、ログの CLI の `--from` が戻すだけで、断るときは何も読まないこと）、`tests/api/chain-stats.test.ts`（取引ページのログ: 索引が諦めた取引と `startBlock` より下は null）、`tests/tools/tokens.test.ts`（作成の走査は保存済みのブロックだけ・書き換え中の高さの手前まで、読んでいる間に置き換えられた範囲の読み直し、`--rescan`）、`tests/sync/contracts.test.ts`（decimals 0）
+- 待ちの上限のテストは、忙しい機械で 1 回、決め打ちの 50 ms の待ちが 2 つの待ちの数え上げに負けて落ちた（4 つ目が待ちに入り、保留中のダウンロードとお互いを待った）。今は待ちの数（`queuedCompilerDownloads()`）が 3 になるのを待ってから 4 つ目を送る
+- 新しいテストは、直した箇所を 1 つずつ元に戻して、落ちることを確かめた。最後の版で 114 か所（どれも落ちた）: レート制限の表 3（作られた順に戻す、空きの時間を 10 分に戻す、上限を外す）、429 を数える表 3（並びを戻す、上限を外す、端から端まで読む）、2 つのルートを元のバケットに戻す、action の表を普通のオブジェクトとして引く、web3relay 7、getLogs 21（読み直し 5、断り 5、検索の時間 5、時刻とガスの出どころ 6）、確定の窓 2、書き換え中の高さと印 9、範囲の印 9（告知を下げる、戻すだけのリセット 4、`--from` の読み方 3、諦めた取引のハッシュの小文字）、諦めた取引 5、`replaceBlock()`・`finishReplacements()`・親の確認 19、一括取り込み 14、ログと内部取引の索引器 5、ログの CLI の `--from` 6、取引ページのログ 5、トークンの作成の走査 3
+  - 途中の版で確かめた 72 か所は、最後のコードでもう一度流した（そのうち 5 か所は、あとの直しで元の行がなくなったので、今のコードに合わせて書き直した: 一括取り込みの順番 3、getLogs の締め切り 2）
+  - このうち 2 か所は、最初は落ちるテストがなかったので、テストに確認を足した: maxReorgDepth を超えたフォークのあとも窓を追うこと、ノードがヘッダーを返さない高さでその回をやめること（あとから入れた親の確認が、同じ場面を先に止めていた。テストは、その回にノードへそれ以上聞かないことを見る）
+  - 元に戻す検査をしていない変更もある（コンパイラの取得、SPDX、検証の保存と本文の型、`listcontracts` と `dailytx`、decimals 0、DEX の `Math.max`）。これらは、新しいテストが通ることを見ただけ（DEX の `Math.max` は、以前からあるテストが通ることだけ）
+  - `tools/sync.ts` にはテストがない: `poll()` が `finishReplacements()` を呼ぶこと、一括取り込みが `storeNewBlocks()` を呼ぶことは、読んで確かめただけ
+
+### 本番反映時の注意
+- 通常の手順（ビルドと再起動）だけ。config.json の変更はない。DB の移行もない（索引も足していない）
+- 反映の前に、読むだけで確かめる: `npm run logs -- --status` と `npm run internal-txs -- --status` の `lastScannedBlock` が先端 − 13 付近で、`skipped` が空なこと（`blockHash` のない以前の記録は、その取引がその高さに保存されている間だけ有効として読む。ログの索引に有効な記録があると、そのブロックを含む範囲の getLogs は断られる）
+- DB に増えるもの・変わるもの（どれも通常の動作の中で書かれる）:
+  - scan_progress に `replacing` の文書ができる（最初にブロックを書き換えたとき。`pending` は、ふだんは空の配列）
+  - scan_progress `tokens` は範囲索引器の印として読む（`lastScannedBlock` の意味は同じ「そこまで見た」。`generation` と `inFlightTo` が付く）。前の版の走査は保存済みの先端まで進んでいたので、反映後の最初の走査は、先端が確定数 + 1（既定で 13 ブロック）進むまで何もしない
+  - 新しい `skipped` の記録には `blockHash` が付く。`tokens.reorgedTransfers` は、移動のあるブロックの置き換え 1 回につき 2 増える（トークンのジョブが 0 に戻す）
+- ログで見るもの: 書き換えの途中で止まった高さがあれば、約 2 分後に同期のログに `Finished the interrupted rewrite of block(s) …`。範囲索引器が同じ高さで 10 分待つと `Range scan: waiting for a block that is being replaced`（または `… that is not stored`）の警告。一括取り込みが、ほかのブロックの持つ取引を含むブロックを次の回に回すと `Blocks left for the next pass: a transaction of theirs is in another block`（同じ高さで出続けるなら、取引を持っている保存済みのブロックのほうが孤児: `npm run repair-chain -- --check` で見る）
+- 運用のコマンドで変わるもの: `npm run logs -- --from <block>` は印を戻すだけ（索引が読んでいないブロックより先は断る）。ログと内部取引の CLI の `--from` は 10 進の数字だけ
+- 新しいトークンの登録は、確定数の分（既定で 13 ブロック、約 3 分）遅れる（作成の走査が、ほかの範囲索引器と同じ上端になった）
+- ロールバック: 前の commit に戻してビルドし、再起動。DB は戻さなくてよい（前の版は `replacing` の文書と `blockHash` を読まず、`tokens` の印を位置として読む）
+- レート制限の表はメモリーの中なので、再起動で空になる（今までと同じ）
 
 ## 修正（2026-12-13）: ノードの一時的な失敗で、同期と索引を止めない・取り違えない
 
@@ -948,9 +1034,10 @@ DEX に続いて、DEX 以外で作った値を出していた箇所を直した
   - 以前の上限は「保存済みの先端 − 確定数 − 1」だった。先端より下がそろっているとは限らない: `syncAll: false` ではリスナーが先端を保存しながら履歴を埋め戻すし、一括取り込みはノードが返さなかったブロックを飛ばす。その範囲を「取引なし」で完了扱いにし、あとから入った取引のログ・内部取引を二度と読まなかった
   - 既定の `syncAll: true` では、起動のたびに全範囲を先に確かめてからリスナーを始める（本番と TK01 はこの設定。TK01 で 337 万ブロックの確認に 22 秒）。この流れでは先端の下に穴ができにくく、指摘の状態は主に `syncAll: false` で起きる
   - `tests/` で索引器を通すときは、ブロックを連続して入れる（飛び飛びのブロックでは進まない）
+  - 2026-12-13 から、トークンの作成の走査も同じ決まりで進む。範囲索引器（ログ・内部取引・VRC-1155・トークンの作成）は、`replaceBlock()` が書き換えている高さ（scan_progress `replacing`）も越えない（「修正（2026-12-13）: 外部レビューの残り（r58）」）。richlist は `storedRange()` を直接使うので、書き換え中の高さでは止まらない（リオーグで巻き戻されないのも今までどおり）
 - **埋め戻しは、最初の未保存ブロックから、全部そろうまで続ける**（`tools/sync.ts` の `prepareSync()` → `fillHistory()`、`firstMissingBlock()`）。以前の `prepareSync()` は「保存済みの先端の次」から始めていて、`syncAll: false` で埋め戻しの途中に再起動すると、先端の下の穴に戻らなかった。`syncAll: true` の全範囲の確認が取りこぼしたブロック（ノードが返さなかった、書き込みに失敗した）も、ここで同じ起動の中で取りに行く（1 分から 10 分まで間隔を伸ばす）。起動時に保存数を 1 回数える（本番で約 1 秒）
 - TK01 で確かめた（2026-12-01）: ブロック 3,375,000〜3,389,999 とその取引 240・ログ 497・内部取引 10 を消して起動し直すと、84 秒で埋め直し、範囲の指紋（ブロック・取引・ログ・内部取引・トークン移動）が消す前と一致した
-- 一括取り込みは、書いたブロックより先に索引器が進んでいたら巻き戻す（`rewindRangeScans()`。普段は何も起きない。古い版が越えた範囲や、手で指定した範囲の取り込みのため）
+- 一括取り込みは、ブロックを書く前に、その高さより先に進んでいる索引器を巻き戻す（`storeNewBlocks()` の最初の `rewindRangeScans()`。普段は何も起きない。古い版が越えた範囲や、手で指定した範囲の取り込みのため。2026-12-13 までは、書いたあとに巻き戻していた）
 - テスト: `tests/sync/reorg.test.ts`、`tests/sync/internal-transactions.test.ts`（`storedRange` / `firstMissingBlock`、穴で止まって埋まれば進む）、`tests/api/logs-instances-balances.test.ts`
 
 ### 取引の成否は `transactionOutcome()` で読む
@@ -1008,7 +1095,7 @@ DEX に続いて、DEX 以外で作った値を出していた箇所を直した
 - 索引器は確定部分（DB の先端 − `sync.confirmations` − 1）までしか進まない。トレースできない取引は 3 回やり直してから `skipped` に記録して進む（接続エラーは記録せず待って再試行）
 - **VRC-1155 は TransferSingle / TransferBatch のログ（トピック指定の `eth_getLogs`）から見つける。** 受け入れるのは ERC-165 `supportsInterface(0xd9b67a26)` が true でコードがあるコントラクトだけ。別の規格で登録済みのトークンは混ぜない。移動は id ごとに 1 文書、`tokenId` は 10 進文字列（uint256）で、ドライバー経由で書く・読む（Mongoose の Number へのキャストを通さない）
 - **トークン登録の判定は `registerTokenContract()`（tools/tokens.ts）だけ**。取引が作ったコントラクト（ブロック走査）とコントラクトが作ったコントラクト（`adoptContractsCreatedByContracts()`、`InternalTransaction.createdContract` から）の両方がここを通る。ペア（token0 / token1 を返す）は LP として名前を付け直す
-- `tokens -- --rescan` は `tokens` の進捗だけを消す（以前は `ScanProgress.deleteMany({})` で sync などの進捗まで消していた）
+- `tokens -- --rescan` は `tokens` の進捗だけを最初に戻す（2026-12-13 から、印を消さずに `resetRangeScan()` で 0 に戻す。2026-11 までは `ScanProgress.deleteMany({})` で sync などの進捗まで消していた）
 
 ### 実装の要点
 - `lib/sync/internal-transactions.ts`: `internalTransactionsFromTraces()`（変換）、`createTraceSource(url)`（IPC / http / ws、30 秒でタイムアウト、失敗したら次回つなぎ直す）、`indexInternalTransactions(source, from, to, { concurrency, maxTransactions, skip })`
@@ -1083,7 +1170,7 @@ Next.js を 16.4.6 に更新（16.4.4 以下に中程度の勧告 7 件）。`np
 - **クライアントが申告した値（creator、名前、供給量、メタデータ）をそのまま永続化しない**。Launchpad の登録は `resolveFactoryToken()`（`lib/launchpad/factory.ts`）でファクトリー（`launchpad.factoryAddress` ＋ `legacyFactories`）に `isFactoryToken()`（無い旧ファクトリーは `getAllTokens()` の包含）を eth_call し、`tokenInfo()` と token 本体の `totalSupply()` / `balanceOf(creator)` から値を取る。どのファクトリーも知らなければ 404
 - **GET に書き込みの副作用を持たせない**。`GET /api/launchpad/sync` は `scan_progress`（`scanType: 'launchpad-sync'`）の最終同期時刻と結果を返すだけ。同期は `POST`（`write` バケット＋ 60 秒クールダウン → 429）か `tools/tokens.ts`（起動時＋毎時、`--sync-launchpad`）が `lib/launchpad/sync.ts` の `syncLaunchpadTokens()` を呼ぶ
 - **solc をリクエストスレッドで実行しない。`solc.loadRemoteVersion` を使わない。sha256 を照合していないファイルを実行しない。nightly を許可しない**。コンパイルは `compileStandardJson()`（`lib/contract/compile-worker.ts`）のみ: worker_threads（`lib/contract/solc-worker.cjs`、`solc/wrapper` の `setupMethods`）、`resourceLimits.maxOldGenerationSizeMb` 1024、タイムアウト 60 秒で `worker.terminate()`、入力 500 KB・出力 20 MB、同時 1・待ち 5（超過は `CompileQueueFullError` → 503 + `Retry-After`）。コンパイラは `getCompiler()`（`lib/contract/compiler-cache.ts`）が `https://binaries.soliditylang.org/bin/list.json`（15 秒・2 MB）の `releases` にある版だけを取得し、`list.json` の sha256 と一致したときだけ `<cacheDir>/<version>.js` ＋ `<version>.sha256` に保存（読み出し時も再検証、同時ダウンロード 1、同一版は Promise 共有）。`grep -rn "solc\." app lib` はこの 2 ファイル以外で 0 件
-- **ワーカー分離を「同時実行 1 のセマフォ」で代替しない**。`verify` バケットの `exclusive` は外した（`runExclusive` 自体は残る）
+- **ワーカー分離を「同時実行 1 のセマフォ」で代替しない**。`verify` バケットの `exclusive` は外した（`runExclusive` も 2026-12-13 に消した）
 - **`limit` / `page` を読むルートは必ず `validatePagination(page, limit, maxLimit, { defaultLimit })`** を通し、`rejectDeepPagination()`（`page × limit` > 100,000 → 400）を続ける。DataTables の `start` / `length`（`/api/richlist` POST）も同じ
 - DB 接続は `models/index.ts` の `connectDB()` だけが `mongoose.connect` を呼ぶ。`lib/db.ts` の `dbConnect()` はそれを呼び、つながっていなければ例外にする（プール設定は `config.database.options` の 1 箇所）
 - 攻撃元 IP の遮断、ovbc / MongoDB の再起動、`--jsonrpc-apis` の縮小はコードでやらない（運用で判断）
@@ -1164,7 +1251,7 @@ Next.js を 16.4.6 に更新（16.4.4 以下に中程度の勧告 7 件）。`np
 - Method 列は `lib/transaction-utils.ts` の `METHOD_IDS` で解決（未知セレクタは 0x プレフィクスのまま）
 - CSV 生成は `lib/utils/csv.ts` の純関数群（`csvEscape` は数式インジェクション対策済み。テスト: `tests/lib/csv.test.ts`）
 - UI: アドレスページ（ウォレット/コントラクト両ビュー）の Transactions タブ右上に「CSV (Transactions) / CSV (Token Transfers)」ボタン。ウォレットビューは Token Transfers タブにも配置。両ビューに実装があるため、変更時は 2 箇所とも更新すること（`AddressDetailClient.tsx` 内にコントラクト用とウォレット用の 2 つの描画パスがある）
-- レート制限: 10 req/min（1 リクエストで最大 5000 行スキャンするため厳しめ）
+- レート制限: `scan` バケットの 10 req/min（1 リクエストで最大 5000 行スキャンするため厳しめ。2026-12-13 までは自前の `checkRateLimit(key, 60, 10)` で、実際は 1 分に 600 回まで通していた）
 
 ### トランザクション入力データのデコード表示
 - `GET /api/tx/[hash]` が `decodedInput` を返す: 宛先コントラクトが**検証済み**なら DB の ABI からセレクタの一致する関数を選び、viem の `decodeFunctionData` で関数シグネチャ+引数を展開、未検証なら `METHOD_IDS` セレクタマップで関数名のみ解決（どちらも不可なら null）
@@ -1173,7 +1260,7 @@ Next.js を 16.4.6 に更新（16.4.4 以下に中程度の勧告 7 件）。`np
 
 ### トークン承認チェッカー（/approvals）
 - BscScan の Token Approvals 相当。`GET /api/address/[address]/approvals` が ERC-20 `Approval` イベントを RPC の `eth_getLogs`（owner を indexed topic でフィルタ、ERC-721 Approval は topics 数=4 で除外）から全期間スキャンし、現在の `allowance` が非ゼロの (token, spender) を返す
-- 結果は `apiCache` で 10 分キャッシュ（`?refresh=1` で破棄。Revoke 確定後の UI 再取得が使用）。レート制限 6 req/min。spender には `buildAddressTags` のラベルを付与
+- 結果は `apiCache` で 10 分キャッシュ（`?refresh=1` で破棄。Revoke 確定後の UI 再取得が使用）。レート制限は `scan` バケットの 10 req/min（2026-12-13 から。それまでは `api` の 100/分で数えていて、ここには 6 req/min と書いてあった）。spender には `buildAddressTags` のラベルを付与
 - ページ `/approvals`: 任意アドレスの閲覧可。**Revoke（approve(spender, 0)）は閲覧アドレス＝接続ウォレットのときのみ有効**。`?address=` クエリ対応（アドレスページから導線あり）。wagmi プロバイダは `lib/dex/providers` の `Web3Provider` を再利用
 - 2^255 以上の allowance は「Unlimited」表示
 
@@ -1325,7 +1412,7 @@ const total = data.meta?.pagination?.total ?? data.total ?? 0;
 - VirBiCoin の EVM は Constantinople。検証画面の EVM バージョンには petersburg / constantinople / byzantium も選べる（VBC 上の OsatoNFT のコントラクトは constantinople でコンパイルされている）
 
 **対応コンパイラバージョン:**
-- binaries.soliditylang.org の list.json にあるすべてのリリース（0.4 系から最新まで。nightly は不可。`compiler.allowedVersions` で絞れる）。一覧は `GET /api/contract/compiler-versions`
+- binaries.soliditylang.org の list.json にあるリリースのうち 0.4.11（standard JSON を読める最初の版）から最新まで（nightly は不可。`compiler.allowedVersions` で絞れる）。一覧は `GET /api/contract/compiler-versions`
 - `SOLC_RELEASES`（solc-utils.ts）は短い版から commit 付きの名前への対応表で、表示用。検証できる版を制限するものではない
 
 **検証パラメータ:**
@@ -1438,7 +1525,7 @@ const total = data.meta?.pagination?.total ?? data.total ?? 0;
 - **一覧は `listOptions()` を通す**（`page` / `offset` / `sort` / `startblock` / `endblock`）。Etherscan と同じく既定・上限とも 10000 行（利用側は「返った件数 < offset」で終端を判断するので、黙って少なく返すと取りこぼす）。1000 行を超えるページは `bulk` バケット（10 回/分）にも数える。空の一覧は `emptyListResponse()`
 - **`proxy` モジュールと `eth_*` action は `rpcResponse()`**（JSON-RPC の形に `status` / `message` を足したもの）。ノードの結果は加工せずに返し、パラメータは `toBlockParameter()` / `toQuantity()` で検証・正規化する。`eth_sendRawTransaction` は出さない（公開 RPC を使う）
 - トークン種別は `ercTokenType()`（`lib/api/token-standard.ts`）で ERC 名にする。hidden のトークンは一覧から外す（コントラクトを名指しした `tokentx` だけは返す）
-- `getLogs` はトピックを位置どおりにノードへ渡す（`and` のみ。`or` 演算子は拒否）。`address` もトピックも無い検索は受けない
+- `getLogs` は索引（`Log`）が持つブロックを索引から、その先（1,000 ブロックまで）をノードから読む（「修正（2026-12-13）: Etherscan 形式の getLogs は索引から」）。トピックは位置どおり（`and` のみ。`or` 演算子は拒否）。`address` もトピックも無い検索は受けない
 - テストは `tests/api/etherscan-compat.test.ts`（DB は mongodb-memory-server、ノードは `publicClient.request` のスパイ）。action を足す・直すときはここに足す
 
 ERC-20 の移動は**イベント 1 件につき 1 文書**（キーは `transactionHash` + `logIndex`、`lib/sync/token-transfers.ts`）。2026-11 までは `transactionHash` + `tokenAddress` がキーで、同じ取引の中で同じトークンが複数回動くと（DEX のスワップ、流動性の出し入れ、手数料付きトークン）1 件しか残らず、`tokentx`・トークンページ・CSV 出力から漏れていた（保有者の残高は全イベントから計算しているので正しかった）。守ること:

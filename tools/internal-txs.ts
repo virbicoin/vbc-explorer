@@ -40,6 +40,7 @@ import {
   type TraceSource,
 } from '../lib/sync/internal-transactions';
 import {
+  blockArgument,
   claimRange,
   completeRange,
   nextStoredRange,
@@ -66,9 +67,11 @@ const RANGE_BLOCKS = 20_000;
 const MAX_ATTEMPTS = 3;
 const MIN_FAILING_MS = 10 * 60 * 1000;
 
-/** The failed attempts of a transaction, and since when it has been failing. */
+/** The failed attempts of a transaction in one block, and since when it has been failing. */
 export interface TraceAttempts {
   blockNumber: number;
+  /** In another block the transaction counts from the start. */
+  blockHash?: string;
   count: number;
   since: number;
 }
@@ -148,7 +151,6 @@ export async function indexToConfirmedHead(
 ): Promise<IndexToHeadResult> {
   const attempts = options.attempts ?? new Map<string, TraceAttempts>();
   const now = options.now ?? Date.now;
-  const skipped = await loadSkipped(SCAN);
   const total: IndexToHeadResult = {
     ranges: 0,
     transactions: 0,
@@ -171,7 +173,13 @@ export async function indexToConfirmedHead(
     });
     if (!range) break;
     const { from, to } = range;
-    if (!(await claimRange(SCAN, state, to))) continue; // the marker moved: read it again
+    // false: the marker moved, or a block of the range is being rewritten (ask again)
+    if (!(await claimRange(SCAN, state, to, from))) continue;
+    // After the claim: a block replaced before it is what this reads, and one replaced after it
+    // makes completeRange() refuse the range. Until 2026-12-13 the list was read once a run and
+    // went by the hash alone: a transaction given up on in an orphan was left out of the block
+    // that took its place as well.
+    const skipped = await loadSkipped(SCAN);
 
     const result = await indexInternalTransactions(source, from, to, {
       concurrency: options.concurrency,
@@ -206,18 +214,21 @@ export async function indexToConfirmedHead(
     }
 
     if (result.failure) {
-      const { transactionHash, blockNumber } = result.failure;
-      const previous = attempts.get(transactionHash);
-      const entry = {
+      const { transactionHash, blockNumber, blockHash } = result.failure;
+      // the same transaction in another block has not failed there yet
+      const known = attempts.get(transactionHash);
+      const previous = known && known.blockHash === blockHash ? known : undefined;
+      const entry: TraceAttempts = {
         blockNumber,
+        blockHash,
         count: (previous?.count ?? 0) + 1,
         since: previous?.since ?? now(),
       };
       attempts.set(transactionHash, entry);
       if (entry.count >= MAX_ATTEMPTS && now() - entry.since >= MIN_FAILING_MS) {
         if (await nodeTracesNeighbour(source, blockNumber, skipped)) {
+          // the entry names the block, so it is read with the next range (loadSkipped())
           await recordSkipped(SCAN, result.failure);
-          skipped.add(transactionHash);
           attempts.delete(transactionHash);
           continue;
         }
@@ -278,11 +289,6 @@ async function printStatus(): Promise<void> {
   );
 }
 
-function argValue(args: string[], name: string): string | undefined {
-  const index = args.indexOf(name);
-  return index >= 0 ? args[index + 1] : undefined;
-}
-
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The indexer (follows the chain), or a one-off with a flag; the worker calls it with no arguments. */
@@ -307,11 +313,8 @@ Internal transaction indexer
   }
   await ensureIndexesOnStartup('internal-txs');
 
-  const fromArg = argValue(args, '--from');
-  if (fromArg !== undefined) {
-    const fromBlock = Number.parseInt(fromArg, 10);
-    if (!Number.isSafeInteger(fromBlock) || fromBlock < 0)
-      throw new Error('--from needs a block number');
+  const fromBlock = blockArgument(args, '--from');
+  if (fromBlock !== undefined) {
     await resetRangeScan(SCAN, fromBlock);
     logger.info('Internal transactions: marker reset', { fromBlock });
   }

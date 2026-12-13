@@ -3,7 +3,7 @@ import { connectDB } from '@/models/index';
 import { sanitizeAddress } from '@/lib/security';
 import { withRateLimit } from '@/lib/security/rate-limits';
 import { LATEST_KNOWN_SOLC_VERSION } from '@/lib/contract/solc-utils';
-import { verifySubmission } from '@/lib/contract/verify';
+import { standardJsonObject, verifySubmission } from '@/lib/contract/verify';
 import { getCode } from '@/lib/web3/provider';
 import { readVerificationBody, v2Reply, v2VerificationResponse } from '@/lib/api/v2/verification';
 
@@ -19,6 +19,7 @@ export const POST = withRateLimit(
       await connectDB();
 
       const body = await readVerificationBody(request);
+      if (!body) return v2Reply({ message: 'Invalid request body' }, 400);
       const text =
         body.standard_input ??
         body.files ??
@@ -29,13 +30,8 @@ export const POST = withRateLimit(
           400
         );
       }
-      let input: Record<string, unknown>;
-      try {
-        input = JSON.parse(text);
-      } catch {
-        return v2Reply({ message: 'Invalid Standard JSON Input format' }, 400);
-      }
-      if (!input || typeof input !== 'object' || !input.sources) {
+      const input = standardJsonObject(text);
+      if (!input?.sources) {
         return v2Reply({ message: 'Invalid Standard JSON Input format' }, 400);
       }
       if (!body.contract_name) {

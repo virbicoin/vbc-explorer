@@ -178,7 +178,16 @@ export function parseStandardJsonInput(sourceCode: unknown): StandardJsonInput |
   return null;
 }
 
-const SPDX = /SPDX-License-Identifier:\s*([^\s*]+)/i;
+/**
+ * The identifier after `SPDX-License-Identifier:` (the first one of an expression such as
+ * "(MIT OR Apache-2.0)"). Only the characters of SPDX ids, at most 64: the value is stored and
+ * served as the contract's license. Between the parts only blanks and tabs (what follows on the
+ * next line is not the tag's), and every part can match in one way only: the pattern runs in the
+ * web process over sources anyone may submit, also on every read of a contract without a stored
+ * license. Two neighbouring runs of whitespace, as in `\s*\(?\s*`, split in every possible place,
+ * and a tag followed by 500 KB of blanks then takes minutes.
+ */
+const SPDX = /SPDX-License-Identifier:[ \t]*(?:\([ \t]*)*([A-Za-z0-9.+-]{1,64})(?![A-Za-z0-9.+-])/i;
 
 /**
  * SPDX license identifier of a verified source. A standard JSON input is searched in its decoded

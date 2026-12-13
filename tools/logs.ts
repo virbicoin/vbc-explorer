@@ -10,7 +10,7 @@
  * Usage:
  *   npm run logs                    # follow the chain
  *   npm run logs -- --once          # index up to the confirmed head, then exit
- *   npm run logs -- --from <block>  # start again at <block> (combine with --once)
+ *   npm run logs -- --from <block>  # read again from <block> on (combine with --once)
  *   npm run logs -- --status        # marker, documents, skipped transactions
  */
 
@@ -21,6 +21,7 @@ import { readConfig } from '../lib/config';
 import { logger } from '../lib/logger';
 import { indexLogs, nodeReceipts, type ReceiptSource } from '../lib/sync/logs';
 import {
+  blockArgument,
   claimRange,
   completeRange,
   nextStoredRange,
@@ -39,6 +40,14 @@ const RANGE_BLOCKS = 20_000;
 /** Cycles a transaction may lack a usable receipt before it is skipped (and recorded). */
 const MAX_ATTEMPTS = 3;
 
+/** The failed attempts of a transaction in one block. */
+export interface ReceiptAttempts {
+  blockNumber: number;
+  /** In another block the transaction counts from the start. */
+  blockHash?: string;
+  count: number;
+}
+
 export interface IndexLogsToHeadResult {
   ranges: number;
   transactions: number;
@@ -54,7 +63,7 @@ export interface IndexLogsToHeadOptions {
   firstBlock?: number;
   concurrency?: number;
   /** Failed attempts per transaction hash, kept across runs by the caller. */
-  attempts?: Map<string, number>;
+  attempts?: Map<string, ReceiptAttempts>;
   /** Stop after this many ranges (tests). */
   maxRanges?: number;
 }
@@ -68,8 +77,7 @@ export async function indexLogsToConfirmedHead(
   source: ReceiptSource,
   options: IndexLogsToHeadOptions
 ): Promise<IndexLogsToHeadResult> {
-  const attempts = options.attempts ?? new Map<string, number>();
-  const skipped = await loadSkipped(SCAN);
+  const attempts = options.attempts ?? new Map<string, ReceiptAttempts>();
   const total: IndexLogsToHeadResult = {
     ranges: 0,
     transactions: 0,
@@ -91,7 +99,13 @@ export async function indexLogsToConfirmedHead(
     });
     if (!range) break;
     const { from, to } = range;
-    if (!(await claimRange(SCAN, state, to))) continue; // the marker moved: read it again
+    // false: the marker moved, or a block of the range is being rewritten (ask again)
+    if (!(await claimRange(SCAN, state, to, from))) continue;
+    // After the claim: a block replaced before it is what this reads, and one replaced after it
+    // makes completeRange() refuse the range. Until 2026-12-13 the list was read once a run and
+    // went by the hash alone: a transaction given up on in an orphan was left out of the block
+    // that took its place as well.
+    const skipped = await loadSkipped(SCAN);
 
     const result = await indexLogs(source, from, to, {
       concurrency: options.concurrency,
@@ -105,17 +119,24 @@ export async function indexLogsToConfirmedHead(
     total.transactions += result.transactions;
     total.logs += result.logs;
     total.lastScannedBlock = Math.max(result.committedTo, state.lastScannedBlock);
+    // a failing transaction whose block is now committed had its receipt after all: if it fails
+    // again (after a reorganisation), it counts from the start
+    for (const [hash, entry] of attempts) {
+      if (entry.blockNumber <= result.committedTo) attempts.delete(hash);
+    }
 
     if (result.failure) {
-      const { transactionHash } = result.failure;
-      const count = (attempts.get(transactionHash) ?? 0) + 1;
+      const { transactionHash, blockNumber, blockHash } = result.failure;
+      // the same transaction in another block has not failed there yet
+      const known = attempts.get(transactionHash);
+      const count = (known && known.blockHash === blockHash ? known.count : 0) + 1;
       if (count >= MAX_ATTEMPTS) {
+        // the entry names the block, so it is read with the next range (loadSkipped())
         await recordSkipped(SCAN, result.failure);
-        skipped.add(transactionHash);
         attempts.delete(transactionHash);
         continue;
       }
-      attempts.set(transactionHash, count);
+      attempts.set(transactionHash, { blockNumber, blockHash, count });
       logger.warn('Logs: no usable receipt for a transaction; retrying later', {
         ...result.failure,
         attempt: count,
@@ -153,9 +174,25 @@ async function printStatus(): Promise<void> {
   );
 }
 
-function argValue(args: string[], name: string): string | undefined {
-  const at = args.indexOf(name);
-  return at >= 0 ? args[at + 1] : undefined;
+/**
+ * `--from <block>`: read the logs again from that block on (`firstBlock`: config.json
+ * `startBlock`). The marker only goes back. Until 2026-12-13 it was put wherever the flag said:
+ * above what the index had read, the blocks in between counted as read, and getLogs answers
+ * such blocks from the index, as blocks without logs.
+ */
+export async function restartLogIndex(fromBlock: number, firstBlock: number): Promise<void> {
+  // at or below the first block of this explorer's history: from the start
+  if (fromBlock <= firstBlock) {
+    await resetRangeScan(SCAN, 0);
+    return;
+  }
+  if (await resetRangeScan(SCAN, fromBlock, { backOnly: true })) return;
+  throw new Error(
+    `--from ${fromBlock} would skip blocks: the log index has not read block ${fromBlock - 1}, ` +
+      'and blocks it has not read would count as read (getLogs answers them as empty). ' +
+      'It can only go back (npm run logs -- --status shows where it stands). ' +
+      'To start the history at a later block, set startBlock in config.json.'
+  );
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -167,7 +204,7 @@ Event log indexer
 
   npm run logs                    # follow the chain
   npm run logs -- --once          # index up to the confirmed head, then exit
-  npm run logs -- --from <block>  # start again at <block>
+  npm run logs -- --from <block>  # read again from <block> on (a block already read)
   npm run logs -- --status        # marker, documents, skipped transactions
 `);
     return;
@@ -181,19 +218,17 @@ Event log indexer
   }
   await ensureIndexesOnStartup('logs');
 
-  const fromArg = argValue(args, '--from');
-  if (fromArg !== undefined) {
-    const fromBlock = Number.parseInt(fromArg, 10);
-    if (!Number.isSafeInteger(fromBlock) || fromBlock < 0)
-      throw new Error('--from needs a block number');
-    await resetRangeScan(SCAN, fromBlock);
+  // where this explorer's history starts, read as getLogs reads it
+  const firstBlock = Math.max(0, Math.floor(Number(readConfig().startBlock)) || 0);
+  const fromBlock = blockArgument(args, '--from');
+  if (fromBlock !== undefined) {
+    await restartLogIndex(fromBlock, firstBlock);
     logger.info('Logs: marker reset', { fromBlock });
   }
 
   const { confirmations } = resolveSyncSettings(readConfig().sync);
-  const firstBlock = readConfig().startBlock;
   const once = args.includes('--once');
-  const attempts = new Map<string, number>();
+  const attempts = new Map<string, ReceiptAttempts>();
   const source = nodeReceipts();
   logger.info('Log indexer started', { confirmations });
 

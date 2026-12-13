@@ -612,7 +612,7 @@ sequenceDiagram
 |    |-- sync.ts              # Blockchain synchronization
 |    |-- tokens.ts            # Token data sync (NFT/ERC20/VRC-1155, DEX LP pairs, Launchpad)
 |    |-- internal-txs.ts      # Internal transactions from call traces (--once, --from, --status)
-|    |-- logs.ts              # Event logs from receipts (--once, --from, --status)
+|    |-- logs.ts              # Event logs from receipts (--once, --from to read again, --status)
 |    |-- richlist.ts          # Rich list (incremental balances; --from 0 starts over)
 |    |-- price.ts             # Coin price into Market
 |    |-- optimize-indexes.ts  # Create/check schema indexes (--dry-run, --check)
@@ -767,7 +767,7 @@ Every index is backed by a real query:
 | InternalTransaction | `{ blockNumber: -1, transactionIndex: -1, index: -1 }` | latest internal transactions, those of a block, block ranges (`txlistinternal`, indexer) |
 | InternalTransaction | `{ from: 1, blockNumber: -1, transactionIndex: -1, index: -1 }`, `{ to: 1, … }`, `{ createdContract: 1, blockNumber: -1 }` sparse | internal transactions of an address |
 | tokenholders | `{ tokenAddress: 1, holderAddress: 1 }` unique, `{ tokenAddress: 1, rank: 1 }`, `{ holderAddress: 1 }` | holder ranking, tokens held by an address, holder upsert |
-| scan_progress | `{ scanType: 1 }` unique | progress markers (token scan, listener, repair, internal transactions, ERC-1155) |
+| scan_progress | `{ scanType: 1 }` unique | progress markers (listener, repair, and the range jobs: logs, internal transactions, ERC-1155, token scan) and the heights being rewritten (`replacing`) |
 
 Rules for contributors: define models only in `models/index.ts` (no inline `mongoose.model()`), set `collection` explicitly to the real collection name, declare indexes in the schema, keep `autoIndex: false`, query addresses and hashes with lowercase equality instead of `$regex`, and never call `syncIndexes()` (it drops indexes that are not in the schema).
 
@@ -778,7 +778,7 @@ Rules for contributors: define models only in `models/index.ts` (no inline `mong
 - Source: `traces.url` in `config.json` (or `TRACE_RPC_URL`) - the IPC socket path or an http(s) / ws(s) URL of a node that answers the Parity-style `trace_transaction` (OpenEthereum / Ovbc started with `--tracing on`, archive; Erigon and Nethermind work too) or, on Geth and its forks (Gvbc, core-geth), `debug_traceTransaction` with the built-in `callTracer`: the app tries `trace_transaction` first and switches when the node answers -32601. A Geth-style node needs the `debug` namespace on that endpoint and, for old blocks, `--gcmode archive`. Ovbc usually opens the trace API on its IPC socket only (`~/.local/share/openvirbicoin/jsonrpc.ipc`), which needs no change to the public RPC. Without a source the app logs a warning and stays idle.
 - Every frame except the top-level call is stored, as on Blockscout (a top-level creation is kept: it names the created contract). `error` is the frame's own error; `reverted` is also true below a failed call, whose effects were undone.
 - A call into a precompile (0x01-0x11, 0x100) that moves no value is not stored. OpenEthereum's trace leaves it out, and so did Geth's JS `callTracer` before 1.10; Geth's native `callTracer` (1.10 and later) lists it, one frame per ecrecover. Dropping it gives a transaction the same frames on either kind of node.
-- It follows the confirmed part of the chain (stored head minus `sync.confirmations` minus one, and never past a block that is not stored yet: while the history is still being filled in, it follows right behind it) block range by block range; each range is rewritten as a whole, so runs can be repeated. A frame is only written when the node traced it in the block the database holds. Deeper reorganisations rewind its marker (`scan_progress` `internal-transactions`) and the heights are indexed again.
+- It follows the confirmed part of the chain (stored head minus `sync.confirmations` minus one, and never past a block that is not stored yet: while the history is still being filled in, it follows right behind it) block range by block range; each range is rewritten as a whole, so runs can be repeated. A frame is only written when the node traced it in the block the database holds. Deeper reorganisations rewind its marker (`scan_progress` `internal-transactions`) and the heights are indexed again. A transaction that cannot be traced is given up on (listed by `--status`) only for the block it is stored in: once that block is replaced, the transaction is traced again.
 - Contracts created by contracts are registered in `Contract` (and, when they are tokens, in `tokens` by the `tokens` app), like the ones a transaction creates.
 
 ```bash
@@ -797,8 +797,9 @@ On VirBiCoin the full history (about 46,000 transactions) is indexed in about a 
 The block listener (`tools/sync.ts`) is reorg-aware (`lib/sync/`):
 
 - Blocks are **upserted by `number`** and transactions **by `hash`** (`bulkWrite`); a transaction re-included in another block is moved, never dropped. `insertMany` with ignored duplicate-key errors is gone.
-- Before a new block N is stored its `parentHash` is compared with the stored block N-1. On a mismatch the listener walks back to the last height where DB and node agree (at most `maxReorgDepth`, default 64) and replaces every height above it: the orphan's transactions, token transfers and internal transactions are deleted, the canonical block and transactions are upserted, and the token scan and the range indexers (internal transactions, ERC-1155) are rewound. A reorg deeper than `maxReorgDepth` is logged and recorded in `scan_progress` (`reorg-pending`) for the repair tool.
-- Every poll also re-verifies the last `confirmations` heights (default 12) against the node, so a reorg that happened between polls is caught too.
+- Before a new block N is stored its `parentHash` is compared with the stored block N-1. On a mismatch the listener walks back to the last height where DB and node agree (at most `maxReorgDepth`, default 64) and replaces every height above it, each in this order: the height is marked as being rewritten (`scan_progress` `replacing`), and the range jobs (logs, internal transactions, ERC-1155, token scan) are handed no range that contains it; their markers are rewound, so that nothing that reads an index by its marker takes the height for indexed while its rows are going; what is stored at the height for another block (transactions, token transfers, logs, internal transactions) is deleted; the canonical transactions are upserted; the token positions and, once more, the range markers are rewound; the canonical block is upserted last; and the mark is taken off. A stored block is what says that a height is done. When a step fails, the mark stays: the next attempt rewrites the height, and a height nobody came back to within two minutes is written again by the listener from the block the node has then, whatever hash is stored. A block is only written when it builds on the block stored below it: a node that changed its branch between two answers is asked again on the next poll. A reorg deeper than `maxReorgDepth` is logged and recorded in `scan_progress` (`reorg-pending`) for the repair tool; the recorded range widens with every such reorg instead of being overwritten.
+- Every poll also re-verifies the last `confirmations` heights (default 12) against the node, from the lowest up, so a reorg that happened between polls is caught too. When the lowest of these heights differs, the block below it is compared with the parent the node's block names, and a fork that reaches below the window is replaced first, down to the common ancestor (within `maxReorgDepth`). A height the node has no header or block for at that moment ends the pass: nothing above it is replaced until the next poll.
+- The history below the head is filled in by a bulk import, batch by batch. It stores only heights that hold no block: a height the listener or the repair tool stored after the batch was fetched is left as it is, and a block one of whose transactions is stored for the block at another height (or is in another block of the same batch) is left for the next pass, which fetches it again. A transaction is in one block of a chain, so one of the two blocks is of a branch the node has left since. For the heights it stores, the range markers are rewound first, transactions left there for a block that was never stored are deleted (by height and block hash), then the transactions are written and the blocks last.
 - The listener position is persisted in `scan_progress` (`sync`) and restored on restart.
 - Configure in `config.json` (`"sync": { "confirmations": 12, "maxReorgDepth": 64 }`) or with `SYNC_CONFIRMATIONS` / `SYNC_MAX_REORG_DEPTH`.
 
@@ -891,7 +892,7 @@ An unset variable resolves to an empty string with a warning. For `database.uri`
 
 ### Rate Limiting and the Client IP
 
-Limits are keyed on the **client IP taken from one trusted header only** (`TRUSTED_IP_HEADER`, default `X-Client-IP`), which the reverse proxy must set from Cloudflare's `CF-Connecting-IP` and overwrite on every request. `X-Forwarded-For` and `X-Real-IP` are never read, so a client cannot choose its bucket. Requests without a valid trusted IP share one `unknown` bucket with a tenth of the normal limit. Buckets live in `lib/security/rate-limits.ts`:
+Limits are keyed on the **client IP taken from one trusted header only** (`TRUSTED_IP_HEADER`, default `X-Client-IP`), which the reverse proxy must set from Cloudflare's `CF-Connecting-IP` and overwrite on every request. `X-Forwarded-For` and `X-Real-IP` are never read, so a client cannot choose its bucket. Requests without a valid trusted IP share one `unknown` bucket with a tenth of the normal limit. An IPv6 client is counted by its /64 (one subscriber's network, where a client can take any address), an IPv4-mapped IPv6 address as its IPv4 address. The table of clients holds at most 50,000 entries; when it is full, entries not used for two minutes go first (every bucket is full again within one minute), then the least recently used, down to 90 %. Buckets live in `lib/security/rate-limits.ts`:
 
 | Bucket | Limit | Routes |
 |--------|-------|--------|
@@ -901,6 +902,9 @@ Limits are keyed on the **client IP taken from one trusted header only** (`TRUST
 | `interact` | 30/min | `/api/contract/interact` |
 | `tokenMetadata` | 10/min | `/api/tokens/[address]?tokenId=` (reads tokenURI, fetches metadata) |
 | `launchpad` / `relay` | 30 / 60 per min | Launchpad reads, `/api/web3relay` |
+| `trace` | 30/min | `/api/v2/transactions/{hash}/raw-trace` (asks the node for a call trace), counted besides `api` |
+| `bulk` | 10/min | Etherscan-format list pages of more than 1000 rows (`listcontracts`, whose rows carry whole sources: more than 100), counted besides `api` |
+| `scan` | 10/min | `GET /api/address/[address]/export` (CSV) and `GET /api/address/[address]/approvals`: each reads a whole history |
 
 Exceeding a limit returns `429` with `Retry-After`, in the error shape of the API family that was asked (`{ error, retryAfter }` by default, `{ message }` for the Blockscout v2 routes, the Etherscan envelope for `/api?module=...`, GeckoTerminal's `{ errors: [{ status, title }] }` under `/api/dex/geckoterminal`); every denial is logged and 20 denials from one IP within a minute produce one warning line (a seed for a crowdsec scenario). See [docs/nginx-explorer.conf.example](docs/nginx-explorer.conf.example) for the nginx side (header rewrite, optional `real_ip`, `limit_req` as a second line of defence).
 
@@ -928,7 +932,7 @@ npm run flag-spam-tokens -- --audit-code --dry-run    # addresses without contra
 
 ### Solidity Compiler Isolation (v0.8.7)
 
-Contract verification compiles in a `worker_threads` worker (`lib/contract/compile-worker.ts`, `lib/contract/solc-worker.cjs`), never on the request thread: one compile at a time (`compiler.concurrency`), at most five waiting (`compiler.maxQueue`, then `503` + `Retry-After`), a 60 s timeout (`compiler.timeoutMs`; the worker is terminated), a 1024 MB heap limit (`compiler.maxOldGenerationSizeMb`), 500 KB input and 20 MB output caps. Compilers come only from `lib/contract/compiler-cache.ts`: a release build is downloaded from `https://binaries.soliditylang.org/bin` (`list.json`: 15 s, 2 MB), its sha256 is compared with the one published in `list.json`, and only then is it stored as `<cacheDir>/<version>.js` next to `<version>.sha256` (default `~/.cache/vbc-solc`; `compiler.cacheDir` or `SOLC_CACHE_DIR`). The hash is checked again on every read. Nightly builds, versions outside `releases` and versions outside the optional `compiler.allowedVersions` list are refused; `solc.loadRemoteVersion` is not used anywhere. Every compile logs version, duration and result. `/api/compile` only looks up stored verification data (it never compiled). Settings live in the `compiler` section of `config.json` (see `config.example.json`).
+Contract verification compiles in a `worker_threads` worker (`lib/contract/compile-worker.ts`, `lib/contract/solc-worker.cjs`), never on the request thread: one compile at a time (`compiler.concurrency`), at most five waiting (`compiler.maxQueue`, then `503` + `Retry-After`), a 60 s timeout (`compiler.timeoutMs`; the worker is terminated), a 1024 MB heap limit (`compiler.maxOldGenerationSizeMb`), 500 KB input and 20 MB output caps. Compilers come only from `lib/contract/compiler-cache.ts`: a release build is downloaded from `https://binaries.soliditylang.org/bin` (`list.json`: 15 s, 2 MB), its sha256 is compared with the one published in `list.json`, and only then is it stored as `<cacheDir>/<version>.js` next to `<version>.sha256` (default `~/.cache/vbc-solc`; `compiler.cacheDir` or `SOLC_CACHE_DIR`). The hash is checked again on every read. Downloads run one at a time and at most two other versions wait for one (beyond that `503` with `COMPILER_BUSY` and `Retry-After`). Nightly builds, releases older than 0.4.11 (they cannot read standard JSON input), versions outside `releases` and versions outside the optional `compiler.allowedVersions` list are refused, before they take one of the waiting places. Of a submitted standard JSON input, only the settings that shape the bytecode reach solc (`remappings`, `optimizer`, `evmVersion`, `eofVersion`, `viaIR`, `debug`, `metadata`, `libraries`); others such as `modelChecker` are dropped and `outputSelection` is the verifier's own; `solc.loadRemoteVersion` is not used anywhere. Every compile logs version, duration and result. `/api/compile` only looks up stored verification data (it never compiled). Settings live in the `compiler` section of `config.json` (see `config.example.json`).
 
 ### Pagination Limits (v0.8.7)
 
@@ -1179,7 +1183,7 @@ npm run richlist     # Rich list calculation
 npm run tokens       # Token and NFT tracking (--once: every job once; --help lists the one-off runs)
 npm run price        # Price monitoring
 npm run internal-txs # Internal transactions from call traces (--once / --from <block> / --status)
-npm run logs         # Event logs from the node's receipts (--once / --from <block> / --status)
+npm run logs         # Event logs from the node's receipts (--once / --from <block> to read again from there / --status)
 
 # Database indexes (defined in models/index.ts, created automatically by the tools above)
 npm run optimize-indexes              # Create missing indexes
@@ -1393,7 +1397,7 @@ Errors serve both kinds of clients: `message` carries the reason (as Blockscout 
 | `listaccounts` | Addresses by balance, largest first (Blockscout) | `page`, `offset` |
 | `getminedblocks` | Get blocks mined by address (`blockReward` = reward + fees + uncle inclusion) | `address`, `page`, `offset` |
 
-The list actions follow Etherscan's paging: a call without `page` / `offset` returns up to 10000 rows, `offset` may be at most 10000 and `page × offset` at most 100000. Calls that ask for more than 1000 rows per page are additionally limited to 10 per minute per client. `sort` is `desc` unless `asc` is given. A list without rows is answered with `{"status":"0","message":"No transactions found","result":[]}`.
+The list actions follow Etherscan's paging: a call without `page` / `offset` returns up to 10000 rows, `offset` may be at most 10000 and `page × offset` at most 100000. Calls that ask for more than 1000 rows per page (`listcontracts`, whose rows carry whole sources: more than 100) are additionally limited to 10 per minute per client. `sort` is `desc` unless `asc` is given. A list without rows is answered with `{"status":"0","message":"No transactions found","result":[]}`.
 
 `isError` / `txreceipt_status` come from the stored receipt (`txreceipt_status` is empty when a transaction was saved without one), `confirmations` from the newest stored block, and `contractAddress` is the contract a creation transaction deployed. `cumulativeGasUsed` is not stored and reported as `0`; `functionName` is always empty. Transfers of tokens hidden as spam are left out of `tokentx` / `tokennfttx` / `token1155tx` unless that contract is asked for with `contractaddress`.
 
@@ -1494,7 +1498,7 @@ curl "https://explorer.example.com/api?module=token&action=tokenlist&page=1&offs
 | `tokensupplyhistory` | A token's `totalSupply()` at a block (needs an archive node for old blocks) | `contractaddress`, `blockno` |
 | `ethprice` | Latest stored coin price with Etherscan's field names (`ethusd`, `ethbtc`) | - |
 | `coinprice` | The same price with Blockscout's field names (`coin_usd`, `coin_btc`) | - |
-| `dailytx` | Get daily transaction count | `startdate`, `enddate`, `sort` |
+| `dailytx` | Transactions per UTC day from `startdate` through `enddate` (YYYY-MM-DD, both included; at most 366 days a call; by default the last 30 days and today) | `startdate`, `enddate`, `sort` |
 | `totalfees` | Transaction fees paid on a UTC day, in wei (Blockscout) | `date` (YYYY-MM-DD) |
 
 **Examples:**
@@ -1527,7 +1531,7 @@ curl "https://explorer.example.com/api?module=gastracker&action=gasoracle"
 | `getabi` | Get contract ABI | `address` |
 | `getsourcecode` | Get contract source code | `address` |
 | `getcontractcreation` | Get contract creation info | `contractaddresses` (max 5, comma separated) |
-| `listcontracts` | Contracts with their verified source, newest first (Blockscout) | `filter` (`verified`, `unverified`, `decompiled`, `not_decompiled`), `page`, `offset` (max 1000) |
+| `listcontracts` | Contracts with their verified source, newest first (Blockscout) | `filter` (`verified`, `unverified`, `decompiled`, `not_decompiled`), `page`, `offset` (max 1000, also the default; pages of more than 100 rows count against the stricter limit above) |
 | `verifysourcecode` | Submit contract for verification (POST) | See below |
 | `checkverifystatus` | Check verification status | `guid` |
 | `verifyproxycontract` | Link a proxy to its implementation (POST; EIP-1967, beacon, EIP-1822, zos, EIP-1167 are read from the chain) | `address`, `expectedimplementation` (optional) |
@@ -1582,7 +1586,7 @@ curl "https://explorer.example.com/api?module=contract&action=checkverifystatus&
 | `constructorArguements` | No | ABI-encoded constructor arguments |
 | `licenseType` | No | SPDX license identifier |
 
-**Supported Compiler Versions:** every release listed in binaries.soliditylang.org's `list.json` (0.4.x to the latest; nightlies are refused), optionally limited by `compiler.allowedVersions`. `GET /api/contract/compiler-versions` returns the list.
+**Supported Compiler Versions:** every release listed in binaries.soliditylang.org's `list.json` from 0.4.11 (the first that reads standard JSON input) to the latest (nightlies are refused), optionally limited by `compiler.allowedVersions`. `GET /api/contract/compiler-versions` returns the list.
 
 #### Logs Module
 
@@ -1590,7 +1594,9 @@ curl "https://explorer.example.com/api?module=contract&action=checkverifystatus&
 |--------|-------------|------------|
 | `getLogs` | Get event logs | `address`, `fromBlock`, `toBlock`, `topic0-3`, `page`, `offset` |
 
-`address` or at least one topic is required. Topics are matched by position (`topic0` and `topic2` leave `topic1` open) and combined with `and`; the `topicN_M_opr=or` operators are refused. At most 1000 records are returned per call. Every record carries `timeStamp`, `gasPrice` and `gasUsed` as hex, like Etherscan.
+`address` or at least one topic is required. Topics are matched by position (`topic0` and `topic2` leave `topic1` open) and combined with `and`; the `topicN_M_opr=or` operators are refused. At most 1000 records are returned per call, oldest first (`page` × `offset` up to 100,000). Every record carries `timeStamp`, `gasPrice` and `gasUsed` as hex, like Etherscan. They are taken from what is stored for the block the log names: at a height the node has just replaced, where what is stored is still the other block, they are empty instead of another block's figures.
+
+The records come from the explorer's log index (`Log`, built by the `logs` job from the node's receipts) for the blocks it covers; only the blocks after it — normally the confirmation window, about `sync.confirmations` blocks — are asked of the node with `eth_getLogs`. A range that reaches more than 1000 blocks past the index (while the index is still catching up) is refused with the height the index has reached, instead of making the node collect a whole history in one answer. What the index does not hold is never answered as an empty list. The index starts at `startBlock`, like every list of the explorer: `earliest`, and a call without `fromBlock`, start there, and a `fromBlock` or `toBlock` below it is refused (`Logs are indexed from block N: ask from there (earliest)`). A range with a block where the index gave up on a transaction (the node had no usable receipt for it; `npm run logs -- --status` lists them) is refused with the height of that block, and the ranges before and after it are answered. The index is read by its marker, before a page and again after it: when a reorganisation or a repair rewrote indexed blocks in between, the page is read again after a short wait, and a call that meets this three times in a row, or for ten seconds, is answered with `Logs are being re-indexed: try again`. The index queries of one call (its page reads and counts) share a limit of ten seconds; a call that uses it up is answered with `Query timed out: narrow the block range`. `fromBlock` / `toBlock` take a height, `earliest` or `latest`; a range that ends before it starts is an empty list.
 
 **Examples:**
 ```bash
@@ -1676,7 +1682,7 @@ Block objects carry what the explorer can derive, as Blockscout does on PoW chai
 - `gas_used_percentage` and `gas_target_percentage` are numbers. `nonce` is 16 hex digits.
 - `internal_transactions_count` is only on the block page, and null until the internal transaction indexer has reached the block. `withdrawals_count` is null (withdrawals are not indexed).
 
-Event logs come from the `logs` job (`tools/logs.ts`): it reads the receipt of every stored transaction and keeps the `Log` collection in step with the chain the same way as the internal transactions (confirmed part of the chain only, whole block ranges rewritten, a reorganisation rewinds it). The logs of a transaction (`transactions/{hash}/logs`) are read from the node's receipt directly; `addresses/{hash}/logs` and the `logs_count` tab come from `Log`.
+Event logs come from the `logs` job (`tools/logs.ts`): it reads the receipt of every stored transaction and keeps the `Log` collection in step with the chain the same way as the internal transactions (confirmed part of the chain only, whole block ranges rewritten, a reorganisation rewinds it). `npm run logs -- --from <block>` reads the logs again from that block on. It only moves the marker back: a block above what the index has read is refused, because the blocks in between would count as read and `getLogs` would answer them as blocks without logs (to start the history at a later block, set `startBlock` in `config.json`). The logs of a transaction (`transactions/{hash}/logs`) are read from the node's receipt directly; `addresses/{hash}/logs` and the `logs_count` tab come from `Log`.
 
 NFT instances list the token ids of a collection, highest first. A VRC-721 id belongs to the receiver of its last transfer (burned ids are left out); VRC-1155 ids have many holders, so `owner` is null, as on Blockscout. `metadata` is null in the list; `instances/{id}` reads it from `tokenURI` through the same safe fetch and rate limit (10 a minute) as `/api/tokens/{address}?tokenId=`.
 
@@ -1908,7 +1914,7 @@ curl -X POST "https://explorer.example.com/api/contract/verify" \
 - `GET /api/search/blocks-by-miner?miner=[address]` - Blocks mined by specific address
 
 ### Utility APIs
-- `POST /api/web3relay` - Web3 RPC relay for blockchain queries
+- `POST /api/web3relay` - Legacy lookups for the pages (not JSON-RPC): a transaction (`{ "tx": "0x..." }`), an address (`{ "addr": "0x...", "options": ["balance", "count", "bytecode"] }`) or a block (`{ "block": 123 }`). Coin amounts are in whole coins, other quantities of the node decimal strings; a malformed request is a `400`. A transaction carries `confirmations`, `null` while the node does not give its head; a stored transaction is answered also when the node is away.
 
 ### Live Updates
 - `GET /api/realtime` - The latest block number with the newest 10 blocks and transactions. The home page reads it when the node announces a block (see Live Updates below). The explorer itself has no WebSocket endpoint
@@ -1952,7 +1958,8 @@ Smart contract verification system:
 
 ### Data Export
 The transactions and token transfers of an address can be downloaded as Etherscan-compatible
-CSV (UTF-8 with BOM, oldest first, up to 5,000 rows), from the address page or directly:
+CSV (UTF-8 with BOM, oldest first, up to 5,000 rows), from the address page or directly
+(10 exports a minute per client):
 
 ```bash
 curl -o txs.csv "http://localhost:3000/api/address/0x.../export?type=txs&startblock=0&endblock=99999999"

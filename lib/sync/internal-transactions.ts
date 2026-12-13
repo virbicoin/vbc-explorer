@@ -469,6 +469,8 @@ export interface IndexRangeOptions {
 export interface IndexRangeFailure {
   blockNumber: number;
   transactionHash: string;
+  /** The block the transaction is stored in (given up on there, it is tried again in any other). */
+  blockHash?: string;
   reason: string;
 }
 
@@ -516,7 +518,12 @@ export async function indexInternalTransactions(
   let failure: IndexRangeFailure | null = null;
   const fail = (row: StoredTransaction, reason: string) => {
     if (!failure || row.blockNumber < failure.blockNumber) {
-      failure = { blockNumber: row.blockNumber, transactionHash: row.hash, reason };
+      failure = {
+        blockNumber: row.blockNumber,
+        transactionHash: row.hash,
+        ...(row.blockHash ? { blockHash: row.blockHash.toLowerCase() } : {}),
+        reason,
+      };
     }
   };
 

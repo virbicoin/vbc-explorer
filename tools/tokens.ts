@@ -29,7 +29,6 @@ import {
   Block,
   Contract,
   InternalTransaction,
-  ScanProgress,
   Token,
   Transaction,
   type IToken,
@@ -45,7 +44,14 @@ import {
   syncErc1155ToConfirmedHead,
   type Erc1155Node,
 } from '../lib/sync/erc1155';
-import { resolveSyncSettings } from '../lib/sync/reorg';
+import {
+  claimRange,
+  completeRange,
+  loadRangeScan,
+  nextStoredRange,
+  resetRangeScan,
+} from '../lib/sync/range-scan';
+import { dbHeadNumber, resolveSyncSettings } from '../lib/sync/reorg';
 import {
   DEPOSIT_TOPIC,
   TRANSFER_TOPIC,
@@ -66,6 +72,8 @@ const MINUTE = 60_000;
 const SUPPLY_RETRY_MS = 24 * 60 * MINUTE;
 /** Stored blocks per query when looking for contract creations. */
 const CREATION_SCAN_RANGE = 100_000;
+/** The creation scan's range marker (scan_progress). */
+const CREATION_SCAN = 'tokens';
 const LP_TOKEN_TYPES = ['LP', 'SLP', 'SLP-V2', 'UNI-V2', 'CAKE-LP'];
 
 /**
@@ -497,32 +505,45 @@ async function registerTokenContract(
 /**
  * Registers the tokens among the contracts transactions created since the last scan. The
  * creations come from the stored transactions (`creates`, written by the sync), so the scan
- * follows the stored chain and never reads past it.
+ * follows the stored chain like the other jobs that read it range by range
+ * (lib/sync/range-scan.ts): up to the confirmed stored head, never past a block that is not
+ * stored or is being rewritten, and a range counts as looked at only when no block of it was
+ * replaced meanwhile.
+ *
+ * Until 2026-12-13 it went up to the stored head itself, across blocks that were not stored yet,
+ * and wrote its position without a condition. Creations of a block that was filled in later
+ * below that position, or that was replaced while its range was being read, were never looked
+ * at: their tokens were registered only by `--rescan`.
  */
 async function scanForTokens(): Promise<void> {
   try {
-    const progress = (await ScanProgress.findOne({ scanType: 'tokens' }).lean()) as {
-      lastScannedBlock?: number;
-    } | null;
-    const head = (await Block.findOne().sort({ number: -1 }).select('number').lean()) as {
-      number: number;
-    } | null;
-    const latest = head?.number ?? 0;
-    let fromBlock = (progress?.lastScannedBlock ?? 0) + 1;
-    if (fromBlock > latest) return;
-    console.log(`🚀 Scanning stored blocks ${fromBlock}-${latest} for contract creations`);
-
-    const known = new Set(
-      ((await Token.find({}).select('address').lean()) as Array<{ address: string }>).map((token) =>
-        token.address.toLowerCase()
-      )
-    );
+    const { confirmations } = resolveSyncSettings(loadConfig().sync);
+    let known: Set<string> | null = null;
     let created = 0;
-    while (fromBlock <= latest) {
-      const toBlock = Math.min(fromBlock + CREATION_SCAN_RANGE - 1, latest);
+    let scannedTo: number | null = null;
+    for (;;) {
+      const head = await dbHeadNumber();
+      if (head === null) break;
+      const state = await loadRangeScan(CREATION_SCAN);
+      const range = await nextStoredRange(CREATION_SCAN, state, head, {
+        confirmations,
+        rangeBlocks: CREATION_SCAN_RANGE,
+        firstBlock: loadConfig().startBlock,
+      });
+      if (!range) break;
+      // false: the marker moved, or a block of the range is being rewritten (ask again)
+      if (!(await claimRange(CREATION_SCAN, state, range.to, range.from))) continue;
+      if (scannedTo === null) {
+        console.log(`🚀 Scanning stored blocks from ${range.from} for contract creations`);
+      }
+      known ??= new Set(
+        ((await Token.find({}).select('address').lean()) as Array<{ address: string }>).map(
+          (token) => token.address.toLowerCase()
+        )
+      );
       const creations = (await Transaction.find({
         creates: { $ne: null },
-        blockNumber: { $gte: fromBlock, $lte: toBlock },
+        blockNumber: { $gte: range.from, $lte: range.to },
       })
         .select('creates blockNumber')
         .sort({ blockNumber: 1 })
@@ -530,17 +551,20 @@ async function scanForTokens(): Promise<void> {
       for (const { creates, blockNumber } of creations) {
         if ((await registerTokenContract(creates, blockNumber, known)) === 'created') created++;
       }
-      await ScanProgress.updateOne(
-        { scanType: 'tokens' },
-        { lastScannedBlock: toBlock, lastUpdateTime: new Date() },
-        { upsert: true }
-      );
-      fromBlock = toBlock + 1;
+      if (!(await completeRange(CREATION_SCAN, state, range.to))) {
+        console.warn(
+          `⚠️ Token scan: a block of ${range.from}-${range.to} was replaced meanwhile; looking at the range again`
+        );
+        continue;
+      }
+      scannedTo = range.to;
     }
-    console.log(`📊 Token scan up to ${latest}: ${created} new token(s)`);
+    if (scannedTo !== null) {
+      console.log(`📊 Token scan up to ${scannedTo}: ${created} new token(s)`);
+    }
   } catch (error) {
     if (nodeGaveNoAnswer(error)) {
-      // the marker stays before the creation that could not be checked
+      // the marker stays before the range with the creation that could not be checked
       console.warn(`⏳ Token scan stopped: the node did not answer (${message(error)})`);
     } else {
       console.error('❌ An error occurred during token scanning:', error);
@@ -815,8 +839,8 @@ ${JOBS.map((job) => `                               ${job.name}: every ${job.min
   }
 
   if (args.includes('--rescan')) {
-    // only the token scan: the listener, repair and range indexers keep their markers
-    await ScanProgress.deleteMany({ scanType: 'tokens' });
+    // only the token scan: the listener, repair and the other range indexers keep their markers
+    await resetRangeScan(CREATION_SCAN, 0);
     console.log('🔄 Token scan reset: every stored contract creation is looked at again');
   }
   for (const job of JOBS) await job.run();

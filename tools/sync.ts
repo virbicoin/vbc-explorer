@@ -14,24 +14,24 @@ import {
   createChainNode,
   dbHeadNumber,
   fetchReceipts,
+  finishReplacements,
   loadSyncState,
   normalizeBlock,
   normalizeTransaction,
   processNewBlock,
   resolveSyncSettings,
   saveSyncState,
+  storeNewBlocks,
   toHex,
   toNumber,
   toText,
-  upsertBlocks,
-  upsertTransactions,
   verifyConfirmationWindow,
   type BlockDoc,
   type ContractCreation,
   type RawReceipt,
   type TransactionDoc,
 } from '../lib/sync';
-import { firstMissingBlock, rewindRangeScans } from '../lib/sync/range-scan';
+import { firstMissingBlock } from '../lib/sync/range-scan';
 import { getClient, getProviderUrl } from '../lib/web3/provider';
 
 // Initialize database connection
@@ -182,129 +182,8 @@ if (args.length >= 2 && !isNaN(parseInt(args[0])) && !isNaN(parseInt(args[1]))) 
 
 console.log(`🔌 Connecting to node at ${getProviderUrl()}...`);
 
-// Receipts and uncle headers for the bulk writers below
+// Receipts and uncle headers for the bulk sync
 const chainNode = createChainNode();
-
-/**
- * Write block to database with improved performance
- */
-interface WriteBlockToDB {
-  (blockData: any | null, flush?: boolean): Promise<void>;
-  bulkOps?: BlockDoc[];
-}
-
-const writeBlockToDB: WriteBlockToDB = async function (
-  blockData: any | null,
-  flush = false
-): Promise<void> {
-  const self = writeBlockToDB;
-  if (!self.bulkOps) {
-    self.bulkOps = [];
-  }
-
-  if (blockData && toNumber(blockData.number) >= 0) {
-    const blockDoc = await attachUncleReward(chainNode, blockData, normalizeBlock(blockData));
-    self.bulkOps.push(blockDoc);
-
-    if (!config.quiet) {
-      console.log(`🔄 block #${blockData.number} prepared for insertion.`);
-    }
-  }
-
-  if ((flush && self.bulkOps.length > 0) || self.bulkOps.length >= config.bulkSize) {
-    const bulk = self.bulkOps;
-    self.bulkOps = [];
-
-    if (bulk.length === 0) return;
-
-    // Upsert by block number (a replaced block overwrites the orphan at the same height)
-    try {
-      await upsertBlocks(bulk);
-      if (!config.quiet) {
-        console.log(`✅ ${bulk.length} blocks upserted.`);
-      }
-    } catch (err) {
-      console.log(`Error: Failed to upsert ${bulk.length} blocks: ${err}`);
-    }
-  }
-};
-
-/**
- * Write transactions to database with improved performance
- */
-interface WriteTransactionsToDB {
-  (blockData: any | null, flush?: boolean): Promise<void>;
-  bulkOps?: TransactionDoc[];
-  blocks?: number;
-}
-
-const writeTransactionsToDB: WriteTransactionsToDB = async function (
-  blockData: any | null,
-  flush = false
-): Promise<void> {
-  const self = writeTransactionsToDB;
-  if (!self.bulkOps) {
-    self.bulkOps = [];
-    self.blocks = 0;
-  }
-
-  if (blockData && blockData.transactions.length > 0) {
-    for (const txData of blockData.transactions) {
-      if (typeof txData === 'string') continue; // Skip if only hash
-
-      try {
-        const receipt = await getClient()
-          .getTransactionReceipt({ hash: toText(txData.hash) as `0x${string}` })
-          .catch(() => null);
-        const tx = normalizeTransaction(txData, receipt, blockData);
-        self.bulkOps.push(tx);
-
-        // Detect contract creation and auto-register
-        if (receipt && receipt.contractAddress) {
-          const contractAddr = toText(receipt.contractAddress);
-          const creatorAddr = toText(txData.from);
-          const txHash = toText(txData.hash);
-          const blockNum = toNumber(blockData.number);
-
-          // Register contract asynchronously (don't wait)
-          registerContract(contractAddr, creatorAddr, txHash, blockNum).catch(() => {});
-        }
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        console.log(
-          `⚠️ Warning: Failed to get receipt for tx ${toText(txData.hash)}: ${errorMessage}`
-        );
-      }
-    }
-
-    if (!config.quiet) {
-      console.log(
-        `💾 block #${blockData.number}: ${blockData.transactions.length} transactions recorded.`
-      );
-    }
-  }
-
-  self.blocks = (self.blocks || 0) + 1;
-
-  if ((flush && (self.blocks || 0) > 0) || (self.bulkOps?.length || 0) >= config.bulkSize) {
-    const bulk = self.bulkOps || [];
-    self.bulkOps = [];
-    self.blocks = 0;
-
-    if (bulk.length === 0) return;
-
-    // Upsert by hash: a transaction re-included in another block is moved, never dropped
-    try {
-      await upsertTransactions(bulk);
-      if (!config.quiet) {
-        console.log(`✅ ${bulk.length} transactions successfully recorded.`);
-      }
-    } catch (err) {
-      console.log(`❌ Error: Failed to upsert transactions: ${err}`);
-      process.exit(9);
-    }
-  }
-};
 
 /**
  * Listen for new blocks (real-time sync) with reorg handling.
@@ -345,6 +224,20 @@ const listenBlocks = function (): void {
 
     try {
       isProcessing = true;
+
+      // A height whose rewrite stopped half-way (a write failed, or the process ended) stays
+      // held, and the jobs that read the stored chain wait below it. The next attempt at that
+      // height releases it; where none came within a few minutes, it is finished here. On its
+      // own: a failure must not keep the listener from following the chain.
+      try {
+        const finished = await finishReplacements(node, deps);
+        if (finished.length > 0) {
+          console.log(`♻️ Finished the interrupted rewrite of block(s) ${finished.join(', ')}`);
+        }
+      } catch (error) {
+        console.log(`❌ Error finishing an interrupted block rewrite: ${reason(error)}`);
+      }
+
       const head = await node.getBlockNumber();
 
       if (head > lastProcessedBlock) {
@@ -397,7 +290,7 @@ const listenBlocks = function (): void {
       }
 
       // Confirmation window: catch reorgs that happened between polls
-      const replaced = await verifyConfirmationWindow(node, head, settings.confirmations, deps);
+      const replaced = await verifyConfirmationWindow(node, head, settings, deps);
       if (replaced.length > 0) {
         reorgCount++;
         console.log(
@@ -570,18 +463,11 @@ const syncChain = async function (startBlock?: number, endBlock?: number): Promi
         processedCount++;
       }
 
-      // Upsert transactions (by hash), then blocks (by number). The blocks go in last: a stored
-      // block says that its transactions are stored, and the next run skips the blocks it finds.
+      // Transactions (by hash), then blocks (by number). The blocks go in last: a stored block
+      // says that its transactions are stored, and the next run skips the blocks it finds.
       // Written first, a failed transaction write left them without transactions for good.
       try {
-        await upsertTransactions(transactionsToInsert);
-        await upsertBlocks(blocksToInsert);
-        // The range indexers stay below blocks that are not stored, so this is above them. If
-        // one is past these heights after all (an older version let it, or this is a range synced
-        // by hand below what was stored), it reads them again.
-        if (blocksToInsert.length > 0) {
-          await rewindRangeScans(Math.min(...blocksToInsert.map((block) => block.number)));
-        }
+        await storeNewBlocks(blocksToInsert, transactionsToInsert);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         console.log(`❌ Database error: ${errorMessage}`);
@@ -754,12 +640,6 @@ const main = async (): Promise<void> => {
   }
 };
 
-/** Writes the blocks and transactions still buffered (the worker calls it when it stops). */
-export async function flushPendingWrites(): Promise<void> {
-  await writeBlockToDB(null, true);
-  await writeTransactionsToDB(null, true);
-}
-
 export { main };
 
 // `npm run sync` (alone; the worker runs the same main). Stats, the richlist and tokens are not
@@ -772,9 +652,8 @@ if (require.main === module) {
     );
     process.exit(1);
   }
-  process.on('SIGINT', async () => {
-    console.log('\n🛑 Shutting down gracefully...');
-    await flushPendingWrites();
+  process.on('SIGINT', () => {
+    console.log('\n🛑 Shutting down');
     process.exit(0);
   });
   main().catch((error) => {

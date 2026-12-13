@@ -3,6 +3,9 @@
  * the routes the DEX pages read) and the contract record route (app/api/contract/[address])
  * apply the `api` rate limit before they do anything else. The routes are read from disk, so a
  * route that is added below app/api/dex without the limit fails here.
+ *
+ * The two routes that read a whole history at once (the CSV export of an address and the token
+ * approvals scan) count in the `scan` bucket instead: ten a minute.
  */
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -109,5 +112,53 @@ describe('rate limit of the DEX API and the contract record route', () => {
         ? { errors: [{ status: '429', title: 'Rate limit exceeded' }] }
         : { error: 'Rate limit exceeded', retryAfter: expect.any(Number) }
     );
+  });
+});
+
+describe('scan limit of the CSV export and the approvals scan', () => {
+  const SCAN_ROUTES = [
+    'app/api/address/[address]/export/route.ts',
+    'app/api/address/[address]/approvals/route.ts',
+  ];
+  const handlers = new Map<string, RouteHandler>();
+
+  beforeAll(async () => {
+    vi.stubEnv('WEB3_PROVIDER_URL', 'http://127.0.0.1:9');
+    vi.stubEnv('MONGODB_URI', 'none://dex-rate-limits.test');
+    for (const file of SCAN_ROUTES) {
+      const route = (await import(path.join(ROOT, file))) as { GET: RouteHandler };
+      handlers.set(file, route.GET);
+    }
+  });
+  afterAll(() => vi.unstubAllEnvs());
+
+  beforeEach(() => {
+    resetRateLimitTracking();
+    vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(SCAN_ROUTES)('%s answers ten requests of a client in a minute', async (file) => {
+    const ip = freshIp();
+    const request = () =>
+      new Request(`https://explorer.example${urlPath(file)}`, { headers: { 'x-client-ip': ip } });
+    // "x" is no address: the route answers 400 right after the limit, and reads nothing
+    const call = () =>
+      handlers.get(file)!(request(), { params: Promise.resolve({ address: 'x' }) });
+
+    expect(RATE_LIMITS.scan.perMinute).toBe(10);
+    for (let i = 0; i < RATE_LIMITS.scan.perMinute; i++) expect((await call()).status).toBe(400);
+
+    // The eleventh is refused. The export had a limit of its own, written as "10 a minute":
+    // a burst of 60 that got ten tokens back every second. The approvals scan counted in `api`.
+    const refused = await call();
+    expect(refused.status).toBe(429);
+    expect(Number(refused.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(await refused.json()).toEqual({
+      error: 'Rate limit exceeded',
+      retryAfter: expect.any(Number),
+    });
+    // the scans are counted apart: the client can still read the other APIs
+    expect(enforceRateLimit(request(), 'api')).toBeNull();
   });
 });

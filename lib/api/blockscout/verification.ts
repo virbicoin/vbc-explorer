@@ -13,7 +13,7 @@ import { connectDB, VerificationJob } from '@/models/index';
 import { isValidAddress } from '@/lib/security';
 import { randomUUID } from 'crypto';
 import { isAlreadyVerified } from '@/lib/contract/verified';
-import { verifiedMessage, verifySubmission } from '@/lib/contract/verify';
+import { standardJsonObject, verifiedMessage, verifySubmission } from '@/lib/contract/verify';
 import { publicClient, successResponse, errorResponse } from './shared';
 import { getCompilerConfig } from '@/lib/config';
 import { proxyInfo } from './handlers';
@@ -72,7 +72,7 @@ export async function verifySourceCode(params: {
       codeFormat: codeformat || 'solidity-single-file',
       contractName: contractname,
       compilerVersion: compilerversion,
-      optimizationUsed: optimizationUsed === '1',
+      optimizationUsed: /^(1|true)$/i.test(String(optimizationUsed)),
       runs: parseInt(runs) || 200,
       constructorArguments: constructorArguements || '',
       // '' = not given (see processVerification)
@@ -124,15 +124,15 @@ async function processVerification(guid: string) {
       // Standard JSON input (Hardhat, Foundry): compiled with its own settings. The separate
       // request parameters only fill in what the input leaves out; they used to replace them,
       // so every standard JSON input was compiled for paris.
-      try {
-        input = JSON.parse(sourceCode);
-      } catch {
+      const parsed = standardJsonObject(sourceCode);
+      if (!parsed) {
         await VerificationJob.updateOne(
           { guid },
           { status: 'fail', message: 'Invalid Standard JSON Input format' }
         );
         return;
       }
+      input = parsed;
       const settings = { ...((input.settings as Record<string, unknown> | undefined) ?? {}) };
       if (optimizationUsed && !settings.optimizer) {
         settings.optimizer = { enabled: optimizationUsed, runs: runs || 200 };
@@ -152,9 +152,8 @@ async function processVerification(guid: string) {
         settings: {
           optimizer: { enabled: optimizationUsed, runs: runs || 200 },
           evmVersion: evmVersion || getCompilerConfig().defaultEvmVersion || undefined,
-          // Hardhat's defaults
-          metadata: { bytecodeHash: 'ipfs', useLiteralContent: false },
-          viaIR: false,
+          // nothing else: `viaIR: false` and the `metadata` defaults used to be sent too (see
+          // /api/contract/verify for why they are left out)
         },
       };
     }

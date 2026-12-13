@@ -153,6 +153,33 @@ interface RateLimitEntry {
 
 const rateLimitStore = new Map<string, RateLimitEntry>();
 
+/**
+ * Rate-limit entries kept in memory. Past this, entries nothing was taken from for two minutes go
+ * first (every bucket is full again within one minute, so they say nothing a new entry would
+ * not), then the least recently used: a Map keeps insertion order, and checkRateLimit() moves an
+ * entry to the end on every use. Going by the order of creation instead, a client that has been
+ * at its limit for a while would be the first to be forgotten (and allowed again) when new
+ * addresses fill the table.
+ */
+export const MAX_RATE_LIMIT_ENTRIES = 50_000;
+const IDLE_ENTRY_MS = 2 * 60_000;
+
+function makeRoomForEntry(now: number): void {
+  if (rateLimitStore.size < MAX_RATE_LIMIT_ENTRIES) return;
+  cleanupRateLimits(IDLE_ENTRY_MS, now);
+  let excess = rateLimitStore.size - Math.floor(MAX_RATE_LIMIT_ENTRIES * 0.9);
+  for (const key of rateLimitStore.keys()) {
+    if (excess <= 0) break;
+    rateLimitStore.delete(key);
+    excess -= 1;
+  }
+}
+
+/** Number of rate-limit entries held (tests). */
+export function rateLimitEntryCount(): number {
+  return rateLimitStore.size;
+}
+
 export function checkRateLimit(
   key: string,
   maxTokens: number = 100,
@@ -163,9 +190,13 @@ export function checkRateLimit(
   let entry = rateLimitStore.get(key);
 
   if (!entry) {
+    makeRoomForEntry(now);
     entry = { tokens: maxTokens, lastRefill: now };
-    rateLimitStore.set(key, entry);
+  } else {
+    // most recently used last (see MAX_RATE_LIMIT_ENTRIES)
+    rateLimitStore.delete(key);
   }
+  rateLimitStore.set(key, entry);
 
   // Refill tokens based on time passed
   const timePassed = (now - entry.lastRefill) / 1000;
@@ -196,8 +227,7 @@ export function checkRateLimit(
 /**
  * Clean up old rate limit entries (run periodically)
  */
-export function cleanupRateLimits(maxAge: number = 3600000): void {
-  const now = Date.now();
+export function cleanupRateLimits(maxAge: number = 3600000, now: number = Date.now()): void {
   for (const [key, entry] of rateLimitStore.entries()) {
     if (now - entry.lastRefill > maxAge) {
       rateLimitStore.delete(key);
@@ -215,7 +245,11 @@ export function getTrustedIpHeaderName(
   return (env.TRUSTED_IP_HEADER || DEFAULT_TRUSTED_IP_HEADER).trim().toLowerCase();
 }
 
-/** Canonical form of an IP address string, or null when it is not a valid IPv4/IPv6 address. */
+/**
+ * An IP address string as it is (trimmed, without brackets, IPv6 in lower case), or null when it
+ * is not a valid IPv4/IPv6 address. Not a canonical form: the same IPv6 address can be written in
+ * several ways, and rateLimitSubject() is what makes one subject of them.
+ */
 export function normalizeIp(value: string | null | undefined): string | null {
   if (!value || typeof value !== 'string') return null;
   let text = value.trim();
@@ -226,19 +260,37 @@ export function normalizeIp(value: string | null | undefined): string | null {
 }
 
 /**
- * Client IP for rate limiting. Reads ONLY the trusted header that the reverse
- * proxy overwrites on every request (`TRUSTED_IP_HEADER`, default
- * `x-client-ip`); X-Forwarded-For and X-Real-IP are never consulted because a
- * client can set them. A missing or malformed value yields 'unknown', which
- * shares one bucket with a tenth of the normal limit. In development (no
- * proxy) a missing header counts as the loopback address.
+ * Who a rate limit counts: an IPv4 address as it is, an IPv6 address by its /64
+ * (`2001:db8:1:2::/64`, one subscriber's network: a client can take any address inside it, so
+ * counting single addresses lets it step past every limit), and an IPv4-mapped IPv6 address as
+ * its IPv4 address.
+ */
+export function rateLimitSubject(ip: string): string {
+  const hextets = ip.includes(':') ? parseIpv6(ip) : null;
+  if (!hextets) return ip;
+  if (hextets.slice(0, 5).every((hextet) => hextet === 0) && hextets[5] === 0xffff) {
+    return [hextets[6] >> 8, hextets[6] & 0xff, hextets[7] >> 8, hextets[7] & 0xff].join('.');
+  }
+  return `${hextets
+    .slice(0, 4)
+    .map((hextet) => hextet.toString(16))
+    .join(':')}::/64`;
+}
+
+/**
+ * Client for rate limiting: the IP (an IPv6 address by its /64, see rateLimitSubject). Reads
+ * ONLY the trusted header that the reverse proxy overwrites on every request
+ * (`TRUSTED_IP_HEADER`, default `x-client-ip`); X-Forwarded-For and X-Real-IP are never consulted
+ * because a client can set them. A missing or malformed value yields 'unknown', which shares one
+ * bucket with a tenth of the normal limit. In development (no proxy) a missing header counts as
+ * the loopback address.
  */
 export function getClientIp(
   request: Request,
   env: Record<string, string | undefined> = process.env
 ): string {
   const ip = normalizeIp(request.headers.get(getTrustedIpHeaderName(env)));
-  if (ip) return ip;
+  if (ip) return rateLimitSubject(ip);
   if (env.NODE_ENV === 'development' && !request.headers.has(getTrustedIpHeaderName(env))) {
     return '127.0.0.1';
   }
