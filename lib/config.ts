@@ -347,6 +347,8 @@ export interface AppConfig {
   sourcify?: SourcifyConfig;
   /** Icons (and colours) of tokens: see configuredTokenIcon() for the keys */
   tokenIcons?: Record<string, { icon?: string; color?: string }>;
+  /** What the operator states about a token, by contract address: see tokenNote() */
+  tokenNotes?: Record<string, unknown>;
   /** What the token list leaves out (`tokens` / `lpPairs`: addresses, `symbols`: any letter case) */
   blacklist?: {
     tokens?: Array<{ address: string }>;
@@ -659,6 +661,20 @@ export function configuredTokenIcon(
     ...Object.values(config.dex?.tokens ?? {}),
   ];
   return iconOf(own.find((token) => token?.address?.toLowerCase() === wanted)?.symbol);
+}
+
+/**
+ * What config.json says about a token (`tokenNotes`: contract address → one line), shown next to
+ * the token where it is picked for a trade; null when it has none. The key is the contract's
+ * address and nothing else: a note is a statement about one contract, never about a symbol.
+ */
+export function tokenNote(address: string | null, config: AppConfig = readConfig()): string | null {
+  if (!address) return null;
+  const wanted = address.toLowerCase();
+  const notes = config.tokenNotes ?? {};
+  const key = Object.keys(notes).find((entry) => entry.toLowerCase() === wanted);
+  const note = key ? notes[key] : null;
+  return typeof note === 'string' && note.trim() !== '' ? note.trim() : null;
 }
 
 const hostOf = (url: string | undefined): string => {

@@ -121,6 +121,12 @@ export interface BridgeRoute {
   autoSwap?: { lockAndSwap: `0x${string}` };
   /** The relayer's minimum and fee for deposits, oldest rule first (empty: none). */
   depositTerms: DepositTerms[];
+  /**
+   * What the bridge's operator states about this route, one paragraph each (config.json `notice`):
+   * who holds the validator and admin keys, audits, limits, what cannot be refunded. The page
+   * shows it above the form and says nothing of its own about who runs a bridge.
+   */
+  notice: string[];
 }
 
 export interface BridgeConfig {
@@ -163,6 +169,29 @@ interface RawRoute {
   remote?: RawRemote;
   autoSwap?: { lockAndSwap?: string };
   depositTerms?: Array<{ fromBlock?: number; min?: string; fee?: string }>;
+  notice?: unknown;
+}
+
+/** `route.notice` of config.json as paragraphs: one text or a list of texts (anything else is left out). */
+export function normalizeNotice(raw: unknown): string[] {
+  return (Array.isArray(raw) ? raw : [raw])
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== '');
+}
+
+/**
+ * The locked amount as a percentage of the wrapped supply (both in the same smallest unit), cut to
+ * two decimals: a vault that holds less than the supply never reads as 100%. null while a side is
+ * not read, and while nothing is minted (there is nothing to back).
+ */
+export function backingPercent(
+  locked: bigint | undefined,
+  supply: bigint | undefined
+): string | null {
+  if (locked === undefined || supply === undefined || supply <= 0n) return null;
+  const hundredths = (locked * 10000n) / supply;
+  return `${hundredths / 100n}.${String(hundredths % 100n).padStart(2, '0')}%`;
 }
 
 /** `route.depositTerms` of config.json (decimal amounts) as wei, oldest rule first. Entries that cannot be read are left out. */
@@ -302,6 +331,7 @@ function normalizeRoute(r: RawRoute, source: BridgeSource, index: number): Bridg
       ? { lockAndSwap: r.autoSwap.lockAndSwap as `0x${string}` }
       : undefined,
     depositTerms: normalizeDepositTerms(r.depositTerms, decimals),
+    notice: normalizeNotice(r.notice),
   };
 }
 

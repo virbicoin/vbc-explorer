@@ -111,6 +111,8 @@ export interface Token {
   symbol: string;
   decimals: number;
   logoURI?: string;
+  /** What the operator states about the token (config.json `tokenNotes`), from /api/dex/tokens */
+  note?: string;
 }
 
 // Native token - dynamically generated from config

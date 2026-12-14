@@ -42,6 +42,7 @@ export function useDexTokens(): UseDexTokensResult {
           symbol: token.symbol,
           decimals: token.decimals,
           logoURI: token.logoURI,
+          note: typeof token.note === 'string' ? token.note : undefined,
         }));
         setTokens(typedTokens);
       }

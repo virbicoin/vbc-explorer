@@ -9,7 +9,7 @@ import {
   BoltIcon,
 } from '@heroicons/react/24/outline';
 import type { ComponentType } from 'react';
-import { ERC20_ABI } from '../lib/config';
+import { ERC20_ABI, backingPercent } from '../lib/config';
 import { useBridge } from './BridgeProvider';
 
 function formatAmount(n: number | null): string {
@@ -60,11 +60,8 @@ export function BridgeStats() {
   const lockedNum = lockedRaw != null ? Number(formatUnits(lockedRaw, decimals)) : null;
   const supplyNum = supply != null ? Number(formatUnits(supply as bigint, decimals)) : null;
 
-  // Collateralization: locked vs. minted. >= 100% means fully backed.
-  let backing = '—';
-  if (lockedNum !== null && supplyNum !== null) {
-    backing = supplyNum > 0 ? `${Math.round((lockedNum / supplyNum) * 100)}%` : '100%';
-  }
+  // Locked vs. minted, cut (not rounded) to two decimals; no figure while nothing is minted
+  const backing = backingPercent(lockedRaw, supply as bigint | undefined) ?? '—';
 
   const cards: StatCard[] = [
     {
@@ -84,7 +81,7 @@ export function BridgeStats() {
     {
       label: 'Backing',
       value: backing,
-      sub: 'Locked vs. minted (1:1)',
+      sub: 'Locked vs. minted, read on both chains',
       Icon: ShieldCheckIcon,
       color: 'text-green-400',
     },
@@ -108,7 +105,7 @@ export function BridgeStats() {
             <c.Icon className={`w-5 h-5 ${c.color}`} />
             <span>{c.label}</span>
           </div>
-          <div className={`text-2xl font-bold ${c.color} truncate`} title={c.value}>
+          <div className={`text-xl sm:text-2xl font-bold ${c.color} truncate`} title={c.value}>
             {c.value}
           </div>
           <div className="text-xs text-gray-500 mt-1">{c.sub}</div>

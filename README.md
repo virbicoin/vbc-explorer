@@ -77,6 +77,7 @@ The explorer includes a built-in decentralized exchange (DEX) with the following
 - Slippage tolerance configuration
 - Price impact warnings
 - Multi-hop routing support
+- **Operator's note on a token (optional)** - `tokenNotes` in `config.json` maps a contract address to one line (for example who issued the token and what backs it). The swap and liquidity forms show it next to the token. Keys are addresses only: a note never follows a symbol.
 
 ### Liquidity Pools
 - Add/remove liquidity for token pairs
@@ -200,7 +201,8 @@ The explorer includes an optional lock-and-mint bridge that moves the native coi
 - **Deposit (native → wrapped)** - Lock the native coin in the vault contract on this chain; the relayer mints an equal amount of the wrapped token on the remote chain.
 - **Withdraw (wrapped → native)** - Approve and burn the wrapped token on the remote chain; the relayer releases the locked native coin back on this chain.
 - **Recipient override** - Send the bridged amount to any address, not just the connected wallet.
-- The wrapped token is always backed 1:1 by the coins locked in the vault.
+- **Backing** - The page reads the coins locked in the vault and the wrapped supply from both chains and shows the first as a percentage of the second, cut (not rounded) to two decimals, so a vault below the supply never reads as 100%.
+- **Operator's notice (optional)** - `route.notice` lists what the bridge's operator states about the route, one paragraph per entry: who holds the validator and admin keys, audits, limits, what cannot be refunded. The page shows it above the form. The page itself makes no claim about who runs a bridge: that is a fact of a deployment, not of this code.
 - **Minimum and fee (optional)** - When the bridge's relayer applies a minimum deposit and a fee, list them in `route.depositTerms`: the form then shows both, the amount that will arrive (deposit minus fee), and refuses a deposit below the minimum. Terms that start at a later block are announced on the form in advance, and the form already holds deposits to them from an hour before they start (a deposit is mined after the form checked it, and the relayer goes by the block it was mined in). The terms are the relayer's; the page only displays them.
 
 ### Convert to Other Assets
@@ -212,7 +214,7 @@ When configured, the bridge can also deliver remote-chain assets (e.g. BNB or US
 
 ### Security
 
-- Cross-chain mints and releases require **M-of-N validator signatures** (EIP-712), each validator independently re-verifying the source-chain event before signing.
+- Cross-chain mints and releases require **M-of-N validator signatures** (EIP-712), each validator re-verifying the source-chain event before signing. Who holds the validator keys differs per deployment: state it in `route.notice`.
 - The off-chain relayer only relays; it cannot mint or release without a valid quorum of signatures.
 
 ### Contract Requirements
@@ -240,6 +242,7 @@ Set `bridge.enabled: true` and configure the `bridge` section in `config.json`. 
       "depositTerms": [                                // optional: the relayer's minimum and fee,
         { "fromBlock": 3450000, "min": "100", "fee": "10" }  // from a block of this chain on
       ],
+      "notice": [ "…" ],                               // optional: the operator's statements, shown above the form
       "remote": {
         "chainId": 56, "name": "BNB Smart Chain", "nativeSymbol": "BNB",
         "rpcUrl": "…", "explorer": "…",

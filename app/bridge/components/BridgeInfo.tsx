@@ -61,7 +61,7 @@ export function BridgeInfo() {
     {
       Icon: CheckBadgeIcon,
       title: 'Validators sign',
-      body: `Independent validators verify the lock and co-sign the transfer (M-of-N EIP-712 signatures).`,
+      body: `The bridge's validators verify the lock and co-sign the transfer (M-of-N EIP-712 signatures).`,
     },
     {
       Icon: SparklesIcon,
@@ -96,8 +96,8 @@ export function BridgeInfo() {
       <div className="bg-gray-800/70 rounded-3xl border border-gray-700/50 p-6">
         <h2 className="text-lg font-bold text-white mb-1">How it works</h2>
         <p className="text-sm text-gray-400 mb-5">
-          A lock-and-mint bridge. {remote.wrappedSymbol} is always backed 1:1 by {asset.symbol}{' '}
-          locked in the vault.
+          A lock-and-mint bridge. {remote.wrappedSymbol} is minted for {asset.symbol} locked in the
+          vault and burned to release it; Backing above compares the two on chain.
         </p>
 
         <div className="space-y-5">

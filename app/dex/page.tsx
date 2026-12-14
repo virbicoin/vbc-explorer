@@ -294,7 +294,9 @@ function DexPageContent() {
                   </button>
                 </div>
 
-                <div className={`grid gap-6 ${showChart ? 'lg:grid-cols-[1fr,400px]' : ''}`}>
+                <div
+                  className={`grid grid-cols-1 gap-6 ${showChart ? 'lg:grid-cols-[1fr,400px]' : ''}`}
+                >
                   {/* Trading Chart */}
                   {showChart && (
                     <div className="order-2 lg:order-1">

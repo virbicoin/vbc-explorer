@@ -1,14 +1,18 @@
 /**
  * The bridge page's deposit terms (app/bridge/lib/config.ts): the relayer's minimum and fee as
  * config.json lists them per route, and which rule a deposit mined in a given block falls under.
+ * Also what the page says about a route: the operator's notice (config.json) and the backing figure.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseUnits } from 'viem';
 import {
+  backingPercent,
   depositTermsAt,
   depositTermsForForm,
+  fetchBridgeConfig,
   hasDepositFee,
   normalizeDepositTerms,
+  normalizeNotice,
   upcomingDepositTerms,
   type BridgeRoute,
 } from '@/app/bridge/lib/config';
@@ -211,5 +215,85 @@ describe('depositTermsForForm', () => {
         }
       }
     }
+  });
+});
+
+describe('normalizeNotice', () => {
+  it('reads one text or a list of texts as paragraphs', () => {
+    expect(normalizeNotice('One operator holds every key.')).toEqual([
+      'One operator holds every key.',
+    ]);
+    expect(normalizeNotice(['  No audit.  ', 'A lock cannot be refunded.'])).toEqual([
+      'No audit.',
+      'A lock cannot be refunded.',
+    ]);
+  });
+
+  it('has no paragraph without the setting and leaves out what is not a text', () => {
+    expect(normalizeNotice(undefined)).toEqual([]);
+    expect(normalizeNotice(null)).toEqual([]);
+    expect(normalizeNotice([])).toEqual([]);
+    expect(normalizeNotice({ text: 'not a list' })).toEqual([]);
+    expect(normalizeNotice(['', '   ', 7, null, ['nested'], 'kept'])).toEqual(['kept']);
+  });
+});
+
+describe('the notice of a route (fetchBridgeConfig)', () => {
+  const remote = {
+    chainId: 56,
+    name: 'Remote Chain',
+    nativeSymbol: 'RMT',
+    rpcUrl: 'https://rpc.remote.example',
+    explorer: 'https://scan.remote.example',
+    bridge: '0x00000000000000000000000000000000000000b1',
+    wrappedToken: '0x00000000000000000000000000000000000000b2',
+    wrappedSymbol: 'wCOIN',
+  };
+  const clientConfig = (routes: unknown[]) => ({
+    network: { chainId: 1, name: 'Chain', rpcUrl: 'https://rpc.example', explorer: 'https://x' },
+    currency: { symbol: 'COIN' },
+    bridge: { enabled: true, routes },
+  });
+  const vault = '0x00000000000000000000000000000000000000a1';
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("carries the operator's paragraphs of config.json to the page, per route", async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () =>
+          clientConfig([
+            { id: 'stated', vault, remote, notice: ['One operator holds every key.', 'No audit.'] },
+            { id: 'silent', vault, remote },
+          ]),
+      }))
+    );
+    const config = await fetchBridgeConfig();
+    expect(config?.routes.map((route) => [route.id, route.notice])).toEqual([
+      ['stated', ['One operator holds every key.', 'No audit.']],
+      ['silent', []],
+    ]);
+  });
+});
+
+describe('backingPercent', () => {
+  it('cuts to two decimals: a vault below the supply never reads as 100%', () => {
+    expect(backingPercent(units('99.999'), units('100'))).toBe('99.99%');
+    expect(backingPercent(units('99.5'), units('100'))).toBe('99.50%');
+    expect(backingPercent(units('100'), units('100'))).toBe('100.00%');
+    // slightly more locked than minted (kept fees): still 100.00, not 100.01
+    expect(backingPercent(units('2182479.428'), units('2182419.428'))).toBe('100.00%');
+    expect(backingPercent(units('150'), units('100'))).toBe('150.00%');
+    expect(backingPercent(units('1.05'), units('100'))).toBe('1.05%');
+    expect(backingPercent(0n, units('100'))).toBe('0.00%');
+  });
+
+  it('has no figure while a side is not read or nothing is minted', () => {
+    expect(backingPercent(undefined, units('100'))).toBeNull();
+    expect(backingPercent(units('100'), undefined)).toBeNull();
+    expect(backingPercent(units('100'), 0n)).toBeNull();
+    expect(backingPercent(0n, 0n)).toBeNull();
   });
 });

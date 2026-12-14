@@ -66,7 +66,7 @@ vi.mock('@/lib/web3/provider', async (original) => ({
 }));
 
 import { GET } from '@/app/api/tokens/route';
-import { configuredTokenIcon, tokenLogoUrl, type AppConfig } from '@/lib/config';
+import { configuredTokenIcon, tokenLogoUrl, tokenNote, type AppConfig } from '@/lib/config';
 import { getTokenLogos } from '@/lib/dex/cache-service';
 
 let mongod: MongoMemoryServer;
@@ -388,6 +388,34 @@ describe('configuredTokenIcon', () => {
     expect(configuredTokenIcon(FAKE_USDT, config)).toBeNull();
     expect(configuredTokenIcon(OWN_LOGO, { ...config, tokenIcons: undefined })).toBeNull();
     expect(configuredTokenIcon(null, { ...config, tokenIcons: {} })).toBeNull();
+  });
+});
+
+describe('tokenNote', () => {
+  const config = {
+    ...CONFIG,
+    tokenNotes: {
+      _comment: 'what the operator states about a token',
+      // in the letter case the operator pasted
+      [USDT.toUpperCase().replace('0X', '0x')]: '  A test token of the operator.  ',
+      [PINNED]: '',
+      [OWN_LOGO]: { text: 'not a line' },
+    },
+  } as unknown as AppConfig;
+
+  it('is the line config.json gives the contract, whatever the letter case of the address', () => {
+    expect(tokenNote(USDT, config)).toBe('A test token of the operator.');
+    expect(tokenNote(USDT.toUpperCase().replace('0X', '0x'), config)).toBe(
+      'A test token of the operator.'
+    );
+  });
+
+  it('has none for another contract with the same symbol, for the coin, or for an entry that is no text', () => {
+    expect(tokenNote(FAKE_USDT, config)).toBeNull();
+    expect(tokenNote(null, config)).toBeNull();
+    expect(tokenNote(PINNED, config)).toBeNull();
+    expect(tokenNote(OWN_LOGO, config)).toBeNull();
+    expect(tokenNote(USDT, CONFIG as unknown as AppConfig)).toBeNull();
   });
 });
 

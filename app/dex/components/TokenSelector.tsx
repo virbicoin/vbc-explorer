@@ -169,6 +169,9 @@ export function TokenSelector({
                     <div className="text-left flex-1">
                       <div className="font-semibold text-white">{token.symbol}</div>
                       <div className="text-xs text-gray-400">{token.name}</div>
+                      {token.note && (
+                        <div className="text-xs text-amber-200/90 mt-0.5">{token.note}</div>
+                      )}
                     </div>
                     {selectedToken.address === token.address && (
                       <svg

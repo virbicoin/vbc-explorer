@@ -46,6 +46,12 @@ export function TokenInput({
     ? nativeBalance?.value
     : (tokenBalance as bigint | undefined);
 
+  // What the operator states about the picked token (config.json `tokenNotes`): the list from the
+  // API carries it, a token picked from the URL or built on the page does not
+  const note =
+    token.note ??
+    tokens?.find((listed) => listed.address.toLowerCase() === token.address.toLowerCase())?.note;
+
   const handleMax = () => {
     if (balance) {
       // Leave some gas for native token
@@ -127,6 +133,11 @@ export function TokenInput({
           tokens={tokens}
         />
       </div>
+      {note && (
+        <p data-testid="token-note" className="mt-3 text-xs text-amber-200/90">
+          {token.symbol}: {note}
+        </p>
+      )}
     </div>
   );
 }

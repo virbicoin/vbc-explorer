@@ -23,7 +23,7 @@ export function generateMetadata(): Metadata {
   return {
     title: `Bridge - ${network}`,
     description: remotes.length
-      ? `Bridge assets 1:1 between ${network} and ${remotes.join(', ')}`
+      ? `Bridge assets between ${network} and ${remotes.join(', ')}`
       : `Bridge assets to and from ${network}`,
   };
 }

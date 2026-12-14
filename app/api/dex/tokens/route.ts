@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { connectDB } from '@/models/index';
 import { tryGetDb } from '@/lib/db/get-db';
-import { loadConfig, tokenLogoUrl } from '@/lib/config';
+import { loadConfig, tokenLogoUrl, tokenNote } from '@/lib/config';
 import { fetchDexConfig, getNativeToken } from '@/lib/dex/contract-service';
 import { setServerDexConfig } from '@/lib/dex/cache-service';
 import { callContract } from '@/lib/web3/provider';
@@ -144,6 +144,8 @@ interface DexToken {
   logoURI?: string;
   verified?: boolean;
   holders?: number;
+  /** What config.json says about the token (`tokenNotes`) */
+  note?: string;
 }
 
 // Get all tokens that have pairs in the DEX (dynamically fetches factory from router)
@@ -329,9 +331,15 @@ export async function GET(request: Request) {
       }
     }
 
+    // what config.json says about a token (`tokenNotes`), for the pages to show next to it
+    const tokens = resultTokens.map((token) => {
+      const note = tokenNote(token.address);
+      return note ? { ...token, note } : token;
+    });
+
     return NextResponse.json({
-      tokens: resultTokens,
-      total: resultTokens.length,
+      tokens,
+      total: tokens.length,
       pairsCount: tokensWithPairs.size,
     });
   } catch (error) {

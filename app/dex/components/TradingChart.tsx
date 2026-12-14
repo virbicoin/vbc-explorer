@@ -568,7 +568,7 @@ export function TradingChart({
         </div>
 
         {/* Timeframe Selector */}
-        <div className="flex items-center gap-2 mt-4">
+        <div className="flex flex-wrap items-center gap-2 mt-4">
           {TIME_FRAMES.map((tf) => (
             <button
               key={tf.id}
