@@ -2,7 +2,7 @@
  * Solidity compilation off the request thread.
  *
  * `compileStandardJson()` runs solc in a `worker_threads` Worker
- * (`solc-worker.cjs`) with a heap limit and a timeout, through a small queue:
+ * (`solc-worker.cjs`) with a memory limit and a timeout, through a small queue:
  * `config.compiler.concurrency` compiles at a time, at most
  * `config.compiler.maxQueue` requests waiting (the rest fail fast with
  * CompileQueueFullError → 503 + Retry-After). The worker loads only a compiler
@@ -29,6 +29,8 @@ import {
 export const MAX_INPUT_BYTES = 500 * 1024;
 /** Compiler output accepted per compile. */
 export const MAX_OUTPUT_BYTES = 20 * 1024 * 1024;
+/** How often the memory of a running compile is checked. */
+const MEMORY_CHECK_MS = 100;
 
 export class CompileQueueFullError extends Error {
   readonly retryAfterSeconds = 10;
@@ -168,15 +170,7 @@ function runInWorker(params: {
   maxOldGenerationSizeMb: number;
 }): Promise<string> {
   return new Promise((resolve, reject) => {
-    let settled = false;
-    let timer: NodeJS.Timeout | undefined;
-    const settle = (finish: () => void) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      finish();
-    };
-
+    let baseRss = process.memoryUsage.rss();
     let worker: Worker;
     try {
       worker = new Worker(params.workerPath, {
@@ -192,10 +186,31 @@ function runInWorker(params: {
       return;
     }
 
-    timer = setTimeout(() => {
+    // The caller hears back, and the next compile starts, only when the worker
+    // and its memory are gone. Otherwise the next one would run beside the rest
+    // of this one and measure its own growth from too high a start.
+    let settled = false;
+    const settle = (finish: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearInterval(memoryCheck);
+      void worker.terminate().then(finish, finish);
+    };
+
+    const timer = setTimeout(() => {
       settle(() => reject(new CompileTimeoutError(params.timeoutMs)));
-      void worker.terminate();
     }, params.timeoutMs);
+
+    // resourceLimits bounds only the JavaScript heap. The compiler works in a
+    // WebAssembly memory (an ArrayBuffer in the oldest builds) that V8 does not
+    // count and that can grow to 4 GB, so the growth of the process is limited too.
+    const memoryCheck = setInterval(() => {
+      const rss = process.memoryUsage.rss();
+      baseRss = Math.min(baseRss, rss);
+      if (rss - baseRss <= params.maxOldGenerationSizeMb * 1024 * 1024) return;
+      settle(() => reject(new CompileMemoryError(params.maxOldGenerationSizeMb)));
+    }, MEMORY_CHECK_MS);
 
     worker.once('message', (message: WorkerMessage) => {
       settle(() => {
@@ -204,7 +219,6 @@ function runInWorker(params: {
           reject(new CompileOutputTooLargeError(message.error));
         else reject(new CompileWorkerError(message.error));
       });
-      void worker.terminate();
     });
     worker.once('error', (error: NodeJS.ErrnoException) => {
       settle(() =>
