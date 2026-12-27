@@ -204,6 +204,7 @@ The explorer includes an optional lock-and-mint bridge that moves the native coi
 - **Backing** - The page reads the coins locked in the vault and the wrapped supply from both chains and shows the first as a percentage of the second, cut (not rounded) to two decimals, so a vault below the supply never reads as 100%.
 - **Operator's notice (optional)** - `route.notice` lists what the bridge's operator states about the route, one paragraph per entry: who holds the validator and admin keys, audits, limits, what cannot be refunded. The page shows it above the form. The page itself makes no claim about who runs a bridge: that is a fact of a deployment, not of this code.
 - **Minimum and fee (optional)** - When the bridge's relayer applies a minimum deposit and a fee, list them in `route.depositTerms`: the form then shows both, the amount that will arrive (deposit minus fee), and refuses a deposit below the minimum. Terms that start at a later block are announced on the form in advance, and the form already holds deposits to them from an hour before they start (a deposit is mined after the form checked it, and the relayer goes by the block it was mined in). The terms are the relayer's; the page only displays them.
+- **Review of large transfers (optional)** - When the bridge's signers hold back large transfers until the operator has approved them, describe that in `route.review`: transfers above `above`, and those that take the smaller transfers of the last `hours` hours above `total`, wait about `hours` hours and then for the approval. The form says so before the transfer is sent, in both directions. The page only states it; the signers decide.
 
 ### Convert to Other Assets
 
@@ -242,6 +243,9 @@ Set `bridge.enabled: true` and configure the `bridge` section in `config.json`. 
       "depositTerms": [                                // optional: the relayer's minimum and fee,
         { "fromBlock": 3450000, "min": "100", "fee": "10" }  // from a block of this chain on
       ],
+      "review": {                                      // optional: transfers that wait for the operator,
+        "fromBlock": 3600000, "above": "2000", "total": "5000", "hours": 24  // from a block of this chain on
+      },
       "notice": [ "…" ],                               // optional: the operator's statements, shown above the form
       "remote": {
         "chainId": 56, "name": "BNB Smart Chain", "nativeSymbol": "BNB",

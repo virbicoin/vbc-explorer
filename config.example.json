@@ -88,6 +88,7 @@
           "_comment": "Optional: lock-and-swap entry contract on this chain. When set (and 'swap' below is configured), the deposit form offers receiving remote assets (e.g. BNB/USDT) directly in one transaction."
         },
         "depositTerms": [],
+        "review": null,
         "notice": [],
         "remote": {
           "chainId": 56,
@@ -121,7 +122,7 @@
         }
       }
     ],
-    "_comment": "Cross-chain lock-and-mint bridge. 'routes' is a list, so more assets/destinations can be added over time. Per route: 'asset' is what leaves this chain (kind 'native', or 'erc20' with a 'token' address and 'decimals'); it is locked in 'vault' and minted as 'wrappedToken' on the remote chain. Optional 'dexName'/'swapUrl' link the wrapped token to an external DEX; optional 'swap' enables the in-page conversion widget. Optional 'depositTerms' lists the minimum and fee the bridge's relayer applies to deposits, e.g. [{ \"fromBlock\": 3450000, \"min\": \"100\", \"fee\": \"10\" }] (amounts in the asset's units, from that block of this chain on): the form shows them and what will arrive. Optional 'notice' is what the bridge's operator states about the route, one paragraph per entry (who holds the validator and admin keys, audits, limits, what cannot be refunded): the page shows it above the form and makes no claim of its own about who runs the bridge. The legacy single 'vault'+'remote' shape (without 'routes') is still supported."
+    "_comment": "Cross-chain lock-and-mint bridge. 'routes' is a list, so more assets/destinations can be added over time. Per route: 'asset' is what leaves this chain (kind 'native', or 'erc20' with a 'token' address and 'decimals'); it is locked in 'vault' and minted as 'wrappedToken' on the remote chain. Optional 'dexName'/'swapUrl' link the wrapped token to an external DEX; optional 'swap' enables the in-page conversion widget. Optional 'depositTerms' lists the minimum and fee the bridge's relayer applies to deposits, e.g. [{ \"fromBlock\": 3450000, \"min\": \"100\", \"fee\": \"10\" }] (amounts in the asset's units, from that block of this chain on): the form shows them and what will arrive. Optional 'review' states which transfers wait for the operator, e.g. { \"fromBlock\": 3600000, \"above\": \"2000\", \"total\": \"5000\", \"hours\": 24 }: one above 'above', and one that takes the smaller transfers of the last 'hours' hours above 'total', waits about that long and then for the operator's approval; the form says so before the transfer is sent. Optional 'notice' is what the bridge's operator states about the route, one paragraph per entry (who holds the validator and admin keys, audits, limits, what cannot be refunded): the page shows it above the form and makes no claim of its own about who runs the bridge. The legacy single 'vault'+'remote' shape (without 'routes') is still supported."
   },
   "launchpad": {
     "enabled": true,

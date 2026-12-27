@@ -21,6 +21,8 @@ import {
   VAULT_ABI,
   DEPOSIT_TERMS_MARGIN_SECONDS,
   depositTermsForForm,
+  formatEta,
+  reviewForForm,
   upcomingDepositTerms,
 } from '../lib/config';
 import { useBridge } from './BridgeProvider';
@@ -55,6 +57,8 @@ export function BridgeContent() {
     toRemote: boolean;
     receiveSymbol: string;
   } | null>(null);
+  // hours the transfer that was sent last waits for the operator's review (0: relayed at once)
+  const [reviewHours, setReviewHours] = useState(0);
 
   // Auto-conversion is available for native deposits when both the on-chain
   // entry (autoSwap.lockAndSwap) and the remote swap settings are configured.
@@ -143,7 +147,7 @@ export function BridgeContent() {
   // holds it to the rule of the next block and to every rule that starts within the next hour.
   const { data: sourceBlock } = useBlockNumber({
     chainId: source.chainId,
-    query: { enabled: route.depositTerms.length > 0, refetchInterval: 15000 },
+    query: { enabled: route.depositTerms.length > 0 || !!route.review, refetchInterval: 15000 },
   });
   // without a block time the hour is not counted in blocks: every announced rule counts
   const termsMarginBlocks = source.blockTime
@@ -162,6 +166,13 @@ export function BridgeContent() {
   const receivedWei = !belowMinimum && amountWei > terms.fee ? amountWei - terms.fee : 0n;
   const termAmount = (value: bigint) =>
     `${Number(formatUnits(value, decimals)).toLocaleString(undefined, { maximumFractionDigits: 6 })} ${asset.symbol}`;
+  // Large transfers wait for the bridge's operator (config: route.review), in both directions
+  const review = reviewForForm(
+    route.review,
+    sourceBlock === undefined ? undefined : Number(sourceBlock),
+    termsMarginBlocks
+  );
+  const reviewed = !!review && amountWei > review.above;
   // terms that start at a later block are announced on the form before they apply
   const upcoming =
     direction === 'deposit' && sourceBlock !== undefined
@@ -286,6 +297,7 @@ export function BridgeContent() {
   const doDeposit = () => {
     if (!recipientValid) return;
     setRelaying(null);
+    setReviewHours(reviewed ? review.hours : 0);
     setAction('lock');
     // Single-tx auto-conversion: lock through the lock-and-swap contract, which
     // records the desired output + guaranteed minimum on-chain for the validators.
@@ -331,6 +343,7 @@ export function BridgeContent() {
   const doWithdraw = () => {
     if (!recipientValid) return;
     setRelaying(null);
+    setReviewHours(reviewed ? review.hours : 0);
     setAction('burn');
     writeContract({
       address: remote.bridge,
@@ -464,6 +477,20 @@ export function BridgeContent() {
                 : 'no minimum and no bridge fee'}
               {upcomingApplies &&
                 '. A deposit sent now may be mined after that block, so the form already holds it to the stricter of the two.'}
+            </div>
+          )}
+          {review && (
+            <div
+              data-testid="bridge-review"
+              className={`text-xs mt-2 ${reviewed ? 'text-amber-300/90' : 'text-gray-500'}`}
+            >
+              {reviewed
+                ? `This transfer is above ${termAmount(review.above)}: it waits about ${review.hours} hours, and then for the operator's approval.${
+                    autoOutput
+                      ? ` It is converted to ${autoOutput.symbol} only after that, and the price may have moved by then.`
+                      : ''
+                  }`
+                : `A transfer above ${termAmount(review.above)}, or one that takes the smaller transfers of the last ${review.hours} hours above ${termAmount(review.total)} in total, waits about ${review.hours} hours, and then for the operator's approval.`}
             </div>
           )}
         </div>
@@ -608,8 +635,14 @@ export function BridgeContent() {
           <div className="mt-4 bg-green-500/10 border border-green-500/30 rounded-xl p-4 text-sm">
             <p className="text-green-300 font-semibold">✅ Submitted. Bridging in progress.</p>
             <p className="text-gray-300 mt-1">
-              Your {relaying.receiveSymbol} will arrive on {relaying.destName} in ~{relayEtaSeconds}
-              s (handled automatically by the relayer).
+              Your {relaying.receiveSymbol} will arrive on {relaying.destName}{' '}
+              {reviewHours > 0
+                ? `after the operator's approval, in about ${reviewHours} hours at the earliest.`
+                : `in ~${formatEta(relayEtaSeconds)} (handled automatically by the relayer)${
+                    review
+                      ? `. If it takes the smaller transfers of the last ${review.hours} hours above ${termAmount(review.total)} in total, it waits about ${review.hours} hours, and then for the operator's approval`
+                      : ''
+                  }.`}
             </p>
             {relaying.toRemote && relaying.receiveSymbol !== remote.wrappedSymbol && (
               <p className="text-gray-400 mt-1 text-xs">
@@ -640,8 +673,8 @@ export function BridgeContent() {
       </div>
 
       <p className="mt-4 text-xs text-gray-500 leading-relaxed">
-        Arrival on {destChainName} typically takes ~{relayEtaSeconds}s via the relayer. Try a small
-        amount first.
+        Arrival on {destChainName} typically takes ~{formatEta(relayEtaSeconds)} via the relayer.
+        Try a small amount first.
         {terms.min > 0n &&
           ` A deposit below ${termAmount(terms.min)} is not relayed, also when it is sent to the contract directly.`}
       </p>

@@ -295,7 +295,7 @@ function DexPageContent() {
                 </div>
 
                 <div
-                  className={`grid grid-cols-1 gap-6 ${showChart ? 'lg:grid-cols-[1fr,400px]' : ''}`}
+                  className={`grid grid-cols-1 gap-6 ${showChart ? 'lg:grid-cols-[minmax(0,1fr)_400px]' : ''}`}
                 >
                   {/* Trading Chart */}
                   {showChart && (

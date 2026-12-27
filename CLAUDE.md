@@ -374,6 +374,7 @@ const priceData = await getNativePrice();
 - まだ始まっていないルールは、開始ブロックとおよその時期（`network.blockTime` から）を添えて入力欄の下に予告する（`upcomingDepositTerms()`）。先に config.json に入れておけば、利用者は開始前に知ることができる
 - 値はブリッジ側の設定と同じブロック・同じ額にする。ずれると、画面の表示と実際に届く額が食い違う
 - 本番 TK04 には 2026-12-01 00:58 に反映済み（r39、承認あり）。config.json の VBC → BSC の経路に `depositTerms: [{ fromBlock: 3453000, min: "100", fee: "10" }]` を入れた（前の版は `config.json.bak-20261201-r39`）。`/api/config/client` の差はこの 1 項目だけで、ブリッジ画面には開始前の予告が出ている
+- **大きい転送の審査は `bridge.routes[].review`**（2026-12-27）: `{ "fromBlock": <このチェーンのブロック>, "above": "2000", "total": "5000", "hours": 24 }`。橋の署名の側が、大きい転送（`above` を超える 1 件と、直近 `hours` 時間の小さい転送の合計が `total` を超えることになる 1 件）を、約 `hours` 時間と運営の承認まで待たせるときに書く。入力欄の下に、送る前に出す（両方の向き。`above` を超える額を入れると琥珀色）。送ったあとの文も「承認のあと、早くて約 24 時間」になる。それまでは、どの額でも「~180s で届く」と出していた。決めるのは橋の側で、画面は書いてあることを伝えるだけ。開始の 1 時間前（`DEPOSIT_TERMS_MARGIN_SECONDS`）から出す。項目が 1 つでも読めなければ出さない（`normalizeReview()` / `reviewForForm()`）。所要時間（`relayEtaSeconds`）は 2 分から「7 min」の形で出す（`formatEta()`）
 - テスト: `tests/lib/bridge-terms.test.ts`
 
 ### DEX 価格セキュリティ

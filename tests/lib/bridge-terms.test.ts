@@ -10,9 +10,12 @@ import {
   depositTermsAt,
   depositTermsForForm,
   fetchBridgeConfig,
+  formatEta,
   hasDepositFee,
   normalizeDepositTerms,
   normalizeNotice,
+  normalizeReview,
+  reviewForForm,
   upcomingDepositTerms,
   type BridgeRoute,
 } from '@/app/bridge/lib/config';
@@ -215,6 +218,51 @@ describe('depositTermsForForm', () => {
         }
       }
     }
+  });
+});
+
+describe('the review of large transfers', () => {
+  const raw = { fromBlock: 1000, above: '2000', total: '5000', hours: 24 };
+  const review = { fromBlock: 1000, above: units('2000'), total: units('5000'), hours: 24 };
+
+  it('reads decimal amounts in the units of the asset', () => {
+    expect(normalizeReview(raw, 18)).toEqual(review);
+    expect(normalizeReview({ ...raw, above: '1.5' }, 6)?.above).toBe(1_500_000n);
+  });
+
+  it('is off without the setting and when a part of it cannot be read', () => {
+    for (const broken of [
+      undefined,
+      null,
+      {},
+      { ...raw, fromBlock: undefined },
+      { ...raw, fromBlock: 1.5 },
+      { ...raw, fromBlock: -1 },
+      { ...raw, above: undefined },
+      { ...raw, above: '' },
+      { ...raw, total: 'a lot' },
+      { ...raw, total: '-1' },
+      { ...raw, hours: 0 },
+      { ...raw, hours: undefined },
+      { ...raw, hours: Infinity },
+    ]) {
+      expect(normalizeReview(broken, 18)).toBeNull();
+    }
+  });
+
+  it('counts from the margin before its first block on, and while the height is not known', () => {
+    expect(reviewForForm(review, 989, 9)).toBeNull(); // mined in block 990 to 999
+    expect(reviewForForm(review, 990, 9)).toBe(review); // may be mined in block 1000
+    expect(reviewForForm(review, 5000, 9)).toBe(review);
+    expect(reviewForForm(review, undefined, 9)).toBe(review);
+    expect(reviewForForm(review, 1, Infinity)).toBe(review); // no block time: no margin to count
+    expect(reviewForForm(null, 5000, 9)).toBeNull();
+  });
+});
+
+describe('formatEta', () => {
+  it('is in seconds, and in minutes from two minutes on', () => {
+    expect([90, 119, 120, 400].map(formatEta)).toEqual(['90s', '119s', '2 min', '7 min']);
   });
 });
 

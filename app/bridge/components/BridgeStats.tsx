@@ -9,7 +9,7 @@ import {
   BoltIcon,
 } from '@heroicons/react/24/outline';
 import type { ComponentType } from 'react';
-import { ERC20_ABI, backingPercent } from '../lib/config';
+import { ERC20_ABI, backingPercent, formatEta } from '../lib/config';
 import { useBridge } from './BridgeProvider';
 
 function formatAmount(n: number | null): string {
@@ -87,7 +87,7 @@ export function BridgeStats() {
     },
     {
       label: 'Relay Time',
-      value: `~${relayEtaSeconds}s`,
+      value: `~${formatEta(relayEtaSeconds)}`,
       sub: 'Typical arrival on the other side',
       Icon: BoltIcon,
       color: 'text-orange-400',

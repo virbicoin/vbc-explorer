@@ -110,6 +110,19 @@ export interface DepositTerms {
   fee: bigint;
 }
 
+/**
+ * The transfers, in either direction, that the bridge's signers hold back for the operator: one
+ * above `above`, and one that takes the smaller transfers of the last `hours` hours above `total`,
+ * waits about `hours` hours and then for the operator's approval. It applies from `fromBlock` of
+ * the source chain on. Amounts are in the asset's smallest unit.
+ */
+export interface TransferReview {
+  fromBlock: number;
+  above: bigint;
+  total: bigint;
+  hours: number;
+}
+
 /** One bridgeable asset -> remote-chain pairing. */
 export interface BridgeRoute {
   id: string;
@@ -121,6 +134,8 @@ export interface BridgeRoute {
   autoSwap?: { lockAndSwap: `0x${string}` };
   /** The relayer's minimum and fee for deposits, oldest rule first (empty: none). */
   depositTerms: DepositTerms[];
+  /** Which transfers wait for the operator (null: none that the page knows of). */
+  review: TransferReview | null;
   /**
    * What the bridge's operator states about this route, one paragraph each (config.json `notice`):
    * who holds the validator and admin keys, audits, limits, what cannot be refunded. The page
@@ -169,6 +184,7 @@ interface RawRoute {
   remote?: RawRemote;
   autoSwap?: { lockAndSwap?: string };
   depositTerms?: Array<{ fromBlock?: number; min?: string; fee?: string }>;
+  review?: { fromBlock?: number; above?: string; total?: string; hours?: number } | null;
   notice?: unknown;
 }
 
@@ -275,6 +291,40 @@ export function depositTermsForForm(
   return { min, fee };
 }
 
+/** `route.review` of config.json (decimal amounts); null without it, and when a part of it cannot be read. */
+export function normalizeReview(raw: RawRoute['review'], decimals: number): TransferReview | null {
+  if (!raw) return null;
+  const { fromBlock = -1, hours = 0 } = raw;
+  if (!Number.isSafeInteger(fromBlock) || fromBlock < 0) return null;
+  if (!Number.isFinite(hours) || hours <= 0) return null;
+  try {
+    const above = parseUnits(String(raw.above), decimals);
+    const total = parseUnits(String(raw.total), decimals);
+    return above > 0n && total > 0n ? { fromBlock, above, total, hours } : null;
+  } catch {
+    return null; // not a decimal amount
+  }
+}
+
+/**
+ * The review a transfer sent at `blockNumber` may fall under: like the deposit terms, it counts from
+ * `marginBlocks` before its first block on, and while the height is not known.
+ */
+export function reviewForForm(
+  review: TransferReview | null,
+  blockNumber: number | undefined,
+  marginBlocks: number
+): TransferReview | null {
+  if (!review) return null;
+  return blockNumber === undefined || blockNumber + 1 + marginBlocks >= review.fromBlock
+    ? review
+    : null;
+}
+
+/** A relay time for the page: "90s", and in minutes from two minutes on ("7 min"). */
+export const formatEta = (seconds: number): string =>
+  seconds < 120 ? `${seconds}s` : `${Math.round(seconds / 60)} min`;
+
 function normalizeSwap(r?: RawSwap): RemoteSwap | undefined {
   if (!r?.router || !r.wrappedNative || !Array.isArray(r.outputs)) return undefined;
   const outputs: SwapOutput[] = r.outputs
@@ -331,6 +381,7 @@ function normalizeRoute(r: RawRoute, source: BridgeSource, index: number): Bridg
       ? { lockAndSwap: r.autoSwap.lockAndSwap as `0x${string}` }
       : undefined,
     depositTerms: normalizeDepositTerms(r.depositTerms, decimals),
+    review: normalizeReview(r.review, decimals),
     notice: normalizeNotice(r.notice),
   };
 }

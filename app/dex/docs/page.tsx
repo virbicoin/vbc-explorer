@@ -588,8 +588,9 @@ export default function DocsPage() {
                   How do I get {currencySymbol} for gas fees?
                 </summary>
                 <div className="px-4 pb-4 text-gray-300">
-                  You can acquire {currencySymbol} from exchanges that list {networkName} or through
-                  mining. Check our official channels for available exchanges.
+                  Receive it from an address that already holds it, or mine it where the network
+                  allows mining. Swaps also require {currencySymbol} for gas, so you need a small
+                  amount before your first swap.
                 </div>
               </details>
 
@@ -608,8 +609,13 @@ export default function DocsPage() {
                   Is the DEX audited?
                 </summary>
                 <div className="px-4 pb-4 text-gray-300">
-                  The DEX is based on the battle-tested Uniswap V2 codebase. We recommend users do
-                  their own research and only invest what they can afford to lose.
+                  No independent audit report is published here. The contracts follow the design of
+                  Uniswap V2, but that does not guarantee the safety of this deployment. Review
+                  their source code from the links under{' '}
+                  <a href="#contracts" className="text-green-400 hover:underline">
+                    Smart Contracts
+                  </a>
+                  , and only use amounts you can afford to lose.
                 </div>
               </details>
             </div>
