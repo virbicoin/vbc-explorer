@@ -173,6 +173,9 @@ export function BridgeContent() {
     termsMarginBlocks
   );
   const reviewed = !!review && amountWei > review.above;
+  // what a smaller transfer beyond the shared total waits for, too: a withdrawal needs no approval
+  const waitBeyondTotal = (toRemote: boolean) =>
+    `and then ${toRemote ? "for the operator's approval" : 'until there is room again'}`;
   // terms that start at a later block are announced on the form before they apply
   const upcoming =
     direction === 'deposit' && sourceBlock !== undefined
@@ -490,7 +493,7 @@ export function BridgeContent() {
                       ? ` It is converted to ${autoOutput.symbol} only after that, and the price may have moved by then.`
                       : ''
                   }`
-                : `A transfer above ${termAmount(review.above)}, or one that takes the smaller transfers of the last ${review.hours} hours above ${termAmount(review.total)} in total, waits about ${review.hours} hours, and then for the operator's approval.`}
+                : `A transfer above ${termAmount(review.above)} waits about ${review.hours} hours, and then for the operator's approval. One that takes the smaller transfers of the last ${review.hours} hours above ${termAmount(review.total)} in total waits about ${review.hours} hours, ${waitBeyondTotal(direction === 'deposit')}.`}
             </div>
           )}
         </div>
@@ -640,7 +643,7 @@ export function BridgeContent() {
                 ? `after the operator's approval, in about ${reviewHours} hours at the earliest.`
                 : `in ~${formatEta(relayEtaSeconds)} (handled automatically by the relayer)${
                     review
-                      ? `. If it takes the smaller transfers of the last ${review.hours} hours above ${termAmount(review.total)} in total, it waits about ${review.hours} hours, and then for the operator's approval`
+                      ? `. If it takes the smaller transfers of the last ${review.hours} hours above ${termAmount(review.total)} in total, it waits about ${review.hours} hours, ${waitBeyondTotal(relaying.toRemote)}`
                       : ''
                   }.`}
             </p>

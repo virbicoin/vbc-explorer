@@ -111,10 +111,11 @@ export interface DepositTerms {
 }
 
 /**
- * The transfers, in either direction, that the bridge's signers hold back for the operator: one
- * above `above`, and one that takes the smaller transfers of the last `hours` hours above `total`,
- * waits about `hours` hours and then for the operator's approval. It applies from `fromBlock` of
- * the source chain on. Amounts are in the asset's smallest unit.
+ * The transfers that the bridge's signers hold back. One above `above`, in either direction, waits
+ * about `hours` hours and then for the operator's approval. One that takes the smaller transfers of
+ * the last `hours` hours above `total` waits about `hours` hours too: a deposit then for the
+ * approval, a withdrawal only until there is room again. It applies from `fromBlock` of the source
+ * chain on. Amounts are in the asset's smallest unit.
  */
 export interface TransferReview {
   fromBlock: number;
